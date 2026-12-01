@@ -105,6 +105,12 @@ WallBuilder/
 
 ---
 
+## 维护与更新
+
+本项目将**持续更新与维护**，后续会不断完善现有建模工具、修复问题并迭代新功能。如果你在使用过程中遇到 Bug、兼容性问题或有功能建议，欢迎前往 [Issues](https://github.com/Ametheh/WallBuilder/issues) 反馈交流。
+
+---
+
 ## 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源。
