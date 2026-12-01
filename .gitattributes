@@ -1,0 +1,24 @@
+# Default behavior: normalize line endings
+* text=auto eol=lf
+
+# C++ / C# / Config / Docs
+*.h text eol=lf
+*.cpp text eol=lf
+*.cs text eol=lf
+*.uplugin text eol=lf
+*.json text eol=lf
+*.ini text eol=lf
+*.md text eol=lf
+*.svg text eol=lf
+
+# Windows batch scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.uasset binary
+*.umap binary

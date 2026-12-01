@@ -1,0 +1,41 @@
+# Unreal Engine Plugin build artifacts
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+Build/
+
+# Compiled dynamic & static binaries
+*.dll
+*.pdb
+*.exe
+*.lib
+*.exp
+*.dylib
+*.so
+*.a
+*.obj
+*.pch
+
+# IDE & Editor files
+.vs/
+.vscode/
+.idea/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+*.vcxproj*
+*.xcodeproj/
+*.xcworkspace/
+*.code-workspace
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak
+*.log
