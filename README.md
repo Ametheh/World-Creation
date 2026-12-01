@@ -1,10 +1,10 @@
-# WallBuilder
+# World Creation (WallBuilder)
 
 ![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.9-0E1128?logo=unrealengine&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Win64%20%7C%20Mac%20%7C%20Linux-blue)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-**WallBuilder** 是一款面向 **Unreal Engine 5.9** 的关卡白盒与建筑快速建模编辑器插件。插件基于 `InteractiveToolsFramework` 与 `ProceduralMeshComponent` 构建，在编辑器模式（Editor Mode）中提供直观的点击/拖拽交互，帮助关卡设计师高效搭建墙体、开洞、多边形楼板、楼梯、坡道以及导入平面参考图进行描图搭建。
+**World Creation（插件模块名：`WallBuilder`）** 是一款面向 **Unreal Engine 5.9** 的关卡白盒与建筑快速建模编辑器插件。插件基于 `InteractiveToolsFramework` 与 `ProceduralMeshComponent` 构建，在编辑器模式（Editor Mode）中提供直观的点击/拖拽交互，帮助关卡设计师高效搭建墙体、开洞、多边形楼板、楼梯、坡道以及导入平面参考图进行描图搭建。
 
 ---
 
@@ -39,7 +39,7 @@
 1. 将本仓库克隆或下载到你的 UE 项目的 `Plugins/` 目录下，确保文件夹名为 `WallBuilder`：
 
    ```bash
-   git clone https://github.com/Ametheh/WallBuilder.git <YourProject>/Plugins/WallBuilder
+   git clone https://github.com/Ametheh/World-Creation.git <YourProject>/Plugins/WallBuilder
    ```
 
 2. 右键点击你的 `.uproject` 文件，选择 **Generate Visual Studio project files**（或使用 IDE 打开项目）。
@@ -105,9 +105,12 @@ WallBuilder/
 
 ---
 
-## 维护与更新
+## 维护与未来规划
 
-本项目将**持续更新与维护**，后续会不断完善现有建模工具、修复问题并迭代新功能。如果你在使用过程中遇到 Bug、兼容性问题或有功能建议，欢迎前往 [Issues](https://github.com/Ametheh/WallBuilder/issues) 反馈交流。
+- **持续更新与维护**：本项目将持续更新与维护，不断完善现有建模工具、修复问题并迭代新功能。
+- **AI 赋能白盒关卡制作**：后续将重点研究如何结合 AI 调用与驱动本插件，探索更加规范化、自动化的白盒关卡（Whitebox）制作工作流。
+
+如果你在使用过程中遇到 Bug、兼容性问题或有功能建议，欢迎前往 [Issues](https://github.com/Ametheh/World-Creation/issues) 反馈交流。
 
 ---
 
