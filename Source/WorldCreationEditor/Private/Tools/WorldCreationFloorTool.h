@@ -13,7 +13,7 @@ class UWorldCreationEditorMode;
  * 楼板绘制工具属性集
  */
 UCLASS(Transient)
-class WORLDCREATION_API UWorldCreationFloorToolProperties : public UInteractiveToolPropertySet
+class WORLDCREATIONEDITOR_API UWorldCreationFloorToolProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 
@@ -41,12 +41,6 @@ public:
 	UPROPERTY(EditAnywhere, Category = "吸附", meta = (DisplayName = "锚点吸附阈值", UIMin = "5", UIMax = "100"))
 	int32 SnapAnchorThreshold = 30;
 
-	UPROPERTY(EditAnywhere, Category = "操作", meta = (DisplayName = "完成绘制"))
-	bool bFinishDrawing = false;
-
-	UPROPERTY(EditAnywhere, Category = "操作", meta = (DisplayName = "闭合多边形"))
-	bool bClosePolygon = false;
-
 	UPROPERTY(VisibleAnywhere, Category = "信息", meta = (DisplayName = "顶点数"))
 	int32 VertexCount = 0;
 
@@ -58,7 +52,7 @@ public:
  * 楼板绘制工具构建器
  */
 UCLASS()
-class WORLDCREATION_API UWorldCreationFloorToolBuilder : public UInteractiveToolBuilder
+class WORLDCREATIONEDITOR_API UWorldCreationFloorToolBuilder : public UInteractiveToolBuilder
 {
 	GENERATED_BODY()
 
@@ -74,7 +68,7 @@ public:
  * 楼板绘制工具
  */
 UCLASS()
-class WORLDCREATION_API UWorldCreationFloorTool : public UInteractiveTool, public IClickDragBehaviorTarget
+class WORLDCREATIONEDITOR_API UWorldCreationFloorTool : public UInteractiveTool, public IClickDragBehaviorTarget
 {
 	GENERATED_BODY()
 
@@ -94,6 +88,13 @@ public:
 	virtual void OnClickDrag(const FInputDeviceRay& DragPos) override;
 	virtual void OnClickRelease(const FInputDeviceRay& ReleasePos) override;
 	virtual void OnTerminateDragSequence() override {}
+
+	/** 供快捷键、楼层切换与 Slate 面板调用的操作接口 */
+	void SyncHeightFromWorkPlane();
+	void TriggerClosePolygon();
+	void RemoveLastVertex();
+	void CancelDrawing();
+	int32 GetCurrentVertexCount() const { return CurrentVertices.Num(); }
 
 protected:
 	FInputRayHit FindRayHit(const FRay& WorldRay, FVector& HitPos);

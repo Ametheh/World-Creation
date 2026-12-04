@@ -13,6 +13,7 @@
 #include "Engine/World.h"
 #include "Engine/HitResult.h"
 #include "Engine/Engine.h"
+#include "ScopedTransaction.h"
 #include "CanvasTypes.h"
 #include "CanvasItem.h"
 
@@ -48,8 +49,6 @@ UWorldCreationWallToolProperties::UWorldCreationWallToolProperties()
 	bEnableLengthSnap = false;
 	SnapLength = 100;
 	bShowAnchors = false;
-	bUndo = false;
-	bRedo = false;
 	CurrentLength = 0.0f;
 	WallCount = 0;
 	StatusText = TEXT("点击设置起点");
@@ -78,25 +77,34 @@ void UWorldCreationWallTool::RefreshAnchorsFromWorld()
 	{
 		for (AActor* Actor : TargetWorld->PersistentLevel->Actors)
 		{
-			if (Actor && IsValid(Actor))
+			if (Actor && IsValid(Actor) && !Actor->HasAnyFlags(RF_Transient) && !Actor->IsTemporarilyHiddenInEditor())
 			{
 				if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Actor))
 				{
 					const FWallParameters& P = W->GetWallParameters();
-					PersistentAnchors.AddUnique(P.StartPoint);
-					PersistentAnchors.AddUnique(P.EndPoint);
+					if (!ParentMode || P.FloorLevel == ParentMode->ActiveFloorLevel)
+					{
+						PersistentAnchors.AddUnique(P.StartPoint);
+						PersistentAnchors.AddUnique(P.EndPoint);
+					}
 				}
 				else if (AWorldCreationStairActor* S = Cast<AWorldCreationStairActor>(Actor))
 				{
 					const FStairParameters& P = S->GetStairParameters();
-					PersistentAnchors.AddUnique(P.StartPoint);
-					PersistentAnchors.AddUnique(P.EndPoint);
+					if (!ParentMode || P.FloorLevel == ParentMode->ActiveFloorLevel)
+					{
+						PersistentAnchors.AddUnique(P.StartPoint);
+						PersistentAnchors.AddUnique(P.EndPoint);
+					}
 				}
 				else if (AWorldCreationRampActor* R = Cast<AWorldCreationRampActor>(Actor))
 				{
 					const FRampParameters& P = R->GetRampParameters();
-					PersistentAnchors.AddUnique(P.StartPoint);
-					PersistentAnchors.AddUnique(P.EndPoint);
+					if (!ParentMode || P.FloorLevel == ParentMode->ActiveFloorLevel)
+					{
+						PersistentAnchors.AddUnique(P.StartPoint);
+						PersistentAnchors.AddUnique(P.EndPoint);
+					}
 				}
 			}
 		}
@@ -223,6 +231,19 @@ void UWorldCreationWallTool::Setup()
 	RefreshAnchorsFromWorld();
 }
 
+void UWorldCreationWallTool::Shutdown(EToolShutdownType ShutdownType)
+{
+	if (PreviewWallActor)
+	{
+		PreviewWallActor->Destroy();
+		PreviewWallActor = nullptr;
+	}
+	bIsDrawing = false;
+	bHasValidStart = false;
+	bHasFirstWall = false;
+	UInteractiveTool::Shutdown(ShutdownType);
+}
+
 FInputRayHit UWorldCreationWallTool::CanBeginClickDragSequence(const FInputDeviceRay& PressPos)
 {
 	FVector Temp;
@@ -322,22 +343,36 @@ void UWorldCreationWallTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
 
 FInputRayHit UWorldCreationWallTool::FindRayHit(const FRay& WorldRay, FVector& HitPos)
 {
-	// 先用物理碰撞检测世界中的物体
+	const float WorkPlaneZ = ParentMode ? ParentMode->GetActiveWorkPlaneZ() : 0.0f;
+	const bool bLockWorkPlane = ParentMode ? ParentMode->bLockToWorkPlane : true;
+
+	// 锁定楼层工作平面模式：严格投影至 Z = WorkPlaneZ，确保多层绘制与空关卡零漂移
+	if (bLockWorkPlane)
+	{
+		if (FMath::Abs(WorldRay.Direction.Z) > 0.001f)
+		{
+			const float T = (WorkPlaneZ - WorldRay.Origin.Z) / WorldRay.Direction.Z;
+			if (T > 0.0f)
+			{
+				HitPos = WorldRay.Origin + WorldRay.Direction * T;
+				return FInputRayHit(T);
+			}
+		}
+		return FInputRayHit();
+	}
+
+	// 自由表面模式：先射线检测场景物体，未击中时回退到当前工作平面
 	FCollisionObjectQueryParams QueryParams(FCollisionObjectQueryParams::AllObjects);
 	FHitResult Result;
-	bool bHitWorld = TargetWorld->LineTraceSingleByObjectType(Result, WorldRay.Origin, WorldRay.PointAt(999999), QueryParams);
-
-	if (bHitWorld)
+	if (TargetWorld->LineTraceSingleByObjectType(Result, WorldRay.Origin, WorldRay.PointAt(999999), QueryParams))
 	{
 		HitPos = Result.ImpactPoint;
 		return FInputRayHit(Result.Distance);
 	}
 
-	// 未击中任何物体时，回退到 Z=0 地面平面（适用于顶视图等正交视角）
-	float T = 0.0f;
 	if (FMath::Abs(WorldRay.Direction.Z) > 0.001f)
 	{
-		T = -WorldRay.Origin.Z / WorldRay.Direction.Z;
+		const float T = (WorkPlaneZ - WorldRay.Origin.Z) / WorldRay.Direction.Z;
 		if (T > 0.0f)
 		{
 			HitPos = WorldRay.Origin + WorldRay.Direction * T;
@@ -402,27 +437,34 @@ void UWorldCreationWallTool::SpawnWallActor()
 		return;
 	}
 
-	// 创建命令
-	USpawnWallCommand* Command = NewObject<USpawnWallCommand>(this);
-	Command->TargetWorld = TargetWorld;
-	Command->WallParams.StartPoint = StartPoint;
-	Command->WallParams.EndPoint = EndPoint;
-	Command->WallParams.Height = Properties->WallHeight;
-	Command->WallParams.Thickness = Properties->WallThickness;
-	Command->WallParams.WallMaterial = Properties->WallMaterial;
+	FScopedTransaction Transaction(LOCTEXT("SpawnWallTransaction", "绘制墙体"));
 
-	// 执行命令并记录到历史
-	UWorldCreationCommandHistory::Get()->ExecuteCommand(Command);
+	FWallParameters Params;
+	Params.StartPoint = StartPoint;
+	Params.EndPoint = EndPoint;
+	Params.Height = Properties->WallHeight;
+	Params.Thickness = Properties->WallThickness;
+	Params.WallMaterial = Properties->WallMaterial;
+	Params.FloorLevel = ParentMode ? ParentMode->ActiveFloorLevel : 0;
 
-	// 记录生成的墙体
-	if (Command->SpawnedWall.IsValid())
+	FVector Center = (StartPoint + EndPoint) * 0.5f;
+	Center.Z = StartPoint.Z + Params.Height * 0.5f;
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.ObjectFlags = RF_Transactional;
+
+	AWorldCreationWallActor* NewWall = TargetWorld->SpawnActor<AWorldCreationWallActor>(Center, FRotator::ZeroRotator, SpawnParams);
+	if (NewWall)
 	{
-		Command->SpawnedWall->SetActorLabel(FString::Printf(TEXT("Wall_%d"), SpawnedWalls.Num()));
-		SpawnedWalls.Add(Command->SpawnedWall.Get());
+		NewWall->Modify();
+		NewWall->SetWallParameters(Params);
+		NewWall->SetActorLabel(FString::Printf(TEXT("Wall_%d"), SpawnedWalls.Num()));
+		SpawnedWalls.Add(NewWall);
 		Properties->WallCount = SpawnedWalls.Num();
 
 		// 更新墙角斜切（新墙与相邻墙）
-		AWorldCreationWallActor::UpdateWallAndNeighbors(Command->SpawnedWall.Get(), TargetWorld);
+		AWorldCreationWallActor::UpdateWallAndNeighbors(NewWall, TargetWorld);
 	}
 
 	// 直接记录锚点，不依赖从世界读回
@@ -457,6 +499,55 @@ void UWorldCreationWallTool::StopDrawing()
 	else
 	{
 		Properties->StatusText = TEXT("点击设置起点");
+	}
+}
+
+void UWorldCreationWallTool::FinishCurrentChain()
+{
+	if (bIsDrawing)
+	{
+		StopDrawing();
+	}
+}
+
+void UWorldCreationWallTool::CancelDrawing()
+{
+	if (bIsDrawing)
+	{
+		StopDrawing();
+		Properties->StatusText = TEXT("已取消当前墙体绘制");
+	}
+}
+
+void UWorldCreationWallTool::UndoLastWallSegment()
+{
+	if (SpawnedWalls.Num() > 0 && TargetWorld)
+	{
+		AWorldCreationWallActor* LastWall = SpawnedWalls.Last();
+		SpawnedWalls.Pop();
+		if (LastWall && IsValid(LastWall))
+		{
+			FScopedTransaction Transaction(LOCTEXT("UndoLastWallSegment", "回退上一墙段"));
+			const FWallParameters RemovedParams = LastWall->GetWallParameters();
+			const FVector PrevStart = RemovedParams.StartPoint;
+			LastWall->Modify();
+			TargetWorld->EditorDestroyActor(LastWall, true);
+			AWorldCreationWallActor::UpdateNeighborsForRemovedWall(RemovedParams, TargetWorld, LastWall);
+
+			if (bIsDrawing)
+			{
+				StartPoint = PrevStart;
+				EndPoint = PrevStart;
+				bHasFirstWall = SpawnedWalls.Num() > 0;
+			}
+		}
+		Properties->WallCount = SpawnedWalls.Num();
+		RefreshAnchorsFromWorld();
+		Properties->StatusText = TEXT("已回退上一墙段");
+	}
+	else if (bIsDrawing)
+	{
+		CancelDrawing();
 	}
 }
 
@@ -551,6 +642,10 @@ FVector UWorldCreationWallTool::SnapEndPoint(const FVector& RawEnd) const
 
 void UWorldCreationWallTool::Render(IToolsContextRenderAPI* RenderAPI)
 {
+	if (ParentMode)
+	{
+		ParentMode->RenderWorkPlaneGrid(RenderAPI);
+	}
 	FPrimitiveDrawInterface* PDI = RenderAPI->GetPrimitiveDrawInterface();
 
 	// 仅开启显示锚点时画锚点
@@ -662,34 +757,6 @@ void UWorldCreationWallTool::OnPropertyModified(UObject* PropertySet, FProperty*
 {
 	if (PropertySet == Properties)
 	{
-		// 处理撤回操作
-		if (Properties->bUndo)
-		{
-			Properties->bUndo = false;
-			UWorldCreationCommandHistory::Get()->Undo();
-			// 刷新锚点显示
-			if (Properties->bShowAnchors)
-			{
-				RefreshAnchorsFromWorld();
-			}
-			UpdatePreview();
-			return;
-		}
-
-		// 处理重做操作
-		if (Properties->bRedo)
-		{
-			Properties->bRedo = false;
-			UWorldCreationCommandHistory::Get()->Redo();
-			// 刷新锚点显示
-			if (Properties->bShowAnchors)
-			{
-				RefreshAnchorsFromWorld();
-			}
-			UpdatePreview();
-			return;
-		}
-
 		// 当开启显示锚点时，刷新所有锚点
 		if (Properties->bShowAnchors)
 		{

@@ -5,8 +5,10 @@
 #include "Tools/UEdMode.h"
 #include "WorldCreationEditorMode.generated.h"
 
+class IToolsContextRenderAPI;
+
 UCLASS()
-class UWorldCreationEditorMode : public UEdMode
+class WORLDCREATIONEDITOR_API UWorldCreationEditorMode : public UEdMode
 {
 	GENERATED_BODY()
 
@@ -25,14 +27,49 @@ public:
 	virtual ~UWorldCreationEditorMode();
 
 	virtual void Enter() override;
+	virtual void Exit() override;
 	virtual void ActorSelectionChangeNotify() override;
 	virtual void CreateToolkit() override;
+	virtual void BindCommands() override;
+	virtual EEditAction::Type GetActionEditDelete() override;
+	virtual bool ProcessEditDelete() override;
 	virtual TMap<FName, TArray<TSharedPtr<FUICommandInfo>>> GetModeCommands() const override;
+
+	// === 多层工作平面（WorkPlane）与楼层管理 ===
+	int32 ActiveFloorLevel = 0;         // 0 = 1F, 1 = 2F, -1 = B1
+	float StoryHeight = 300.0f;         // 标准层高 (cm)
+	bool bLockToWorkPlane = true;       // 开启后绘制点严格落在当前楼层水平工作平面
+	bool bShowWorkPlaneGrid = true;     // 在视口绘制当前楼层虚拟参考网格
+	bool bIsolateActiveFloor = false;   // 仅显示当前楼层
+	bool bHideUpperFloors = false;      // 隐藏高于当前楼层的构件（剖切视角）
+
+	float GetActiveWorkPlaneZ() const { return static_cast<float>(ActiveFloorLevel) * StoryHeight; }
+	FString GetActiveFloorDisplayName() const;
+	void SetActiveFloorLevel(int32 NewLevel);
+	void StepFloorLevel(int32 Delta);
+	void SetStoryHeight(float NewHeight);
+	void SetIsolateActiveFloor(bool bIsolate);
+	void SetHideUpperFloors(bool bHideUpper);
+	void ApplyFloorVisibilityFilter();
+	void RestoreAllActorVisibility();
+
+	/** 在视口渲染当前工作平面参考网格（供各交互工具 Render() 调用） */
+	void RenderWorkPlaneGrid(IToolsContextRenderAPI* RenderAPI) const;
+
+	/** 读取建筑 Actor 的楼层索引 */
+	static int32 GetActorFloorLevel(const AActor* Actor, bool& bOutIsBuildActor);
+
+	/** 快捷键统一分发接口 */
+	void HandleConfirmAction();
+	void HandleCancelAction();
+	void HandleUndoLastStepAction();
+	void HandleDeleteAction();
 
 	// 持久化的墙体参数
 	int32 SavedWallHeight = 300;
 	int32 SavedWallThickness = 20;
-	UMaterialInterface* SavedWallMaterial = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedWallMaterial = nullptr;
 	int32 SavedCloseThreshold = 50;
 	bool SavedEnableAngleSnap = false;
 	int32 SavedSnapAngle = 15;
@@ -52,7 +89,8 @@ public:
 	// 持久化的楼板工具参数
 	int32 SavedFloorThickness = 20;
 	int32 SavedFloorHeight = 0;
-	UMaterialInterface* SavedFloorMaterial = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedFloorMaterial = nullptr;
 	bool SavedFloorGridSnap = true;
 	int32 SavedFloorGridSize = 10;
 	bool SavedFloorSnapToWallTops = true;
@@ -71,7 +109,8 @@ public:
 	int32 SavedStairWidth = 120;
 	int32 SavedStairHeight = 150;
 	int32 SavedStepCount = 10;
-	UMaterialInterface* SavedStairMaterial = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedStairMaterial = nullptr;
 	bool SavedStairEnableAngleSnap = false;
 	int32 SavedStairSnapAngle = 15;
 	bool SavedStairEnableLengthSnap = false;
@@ -82,7 +121,8 @@ public:
 	int32 SavedRampWidth = 100;
 	int32 SavedRampStartHeight = 0;
 	int32 SavedRampEndHeight = 100;
-	UMaterialInterface* SavedRampMaterial = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedRampMaterial = nullptr;
 	bool SavedRampEnableAngleSnap = false;
 	int32 SavedRampSnapAngle = 15;
 	bool SavedRampEnableLengthSnap = false;

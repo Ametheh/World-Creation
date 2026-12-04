@@ -1,9 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "WorldCreationStairActor.h"
+#include "WorldCreationMeshBuilder.h"
 #include "ProceduralMeshComponent.h"
 #include "Components/BoxComponent.h"
-#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/Material.h"
 #include "MaterialDomain.h"
 
@@ -11,7 +11,7 @@ AWorldCreationStairActor::AWorldCreationStairActor()
 {
 	PrimaryActorTick.bCanEverTick = false;
 
-	// BoxComponent 仅用于编辑器选择射线（Visibility通道），不阻挡角色移动
+	// BoxComponent 仅用于编辑器选择查询，不阻挡角色移动
 	CollisionBox = CreateDefaultSubobject<UBoxComponent>(TEXT("CollisionBox"));
 	RootComponent = CollisionBox;
 	CollisionBox->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
@@ -20,311 +20,279 @@ AWorldCreationStairActor::AWorldCreationStairActor()
 	CollisionBox->SetBoxExtent(FVector(50.0f));
 	CollisionBox->SetVisibility(false);
 
-	// ProceduralMesh 负责渲染 + 精确物理碰撞
+	// ProceduralMesh 负责渲染与物理碰撞
 	StairMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("StairMesh"));
 	StairMesh->SetupAttachment(CollisionBox);
 	StairMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	StairMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
 	StairMesh->SetCollisionObjectType(ECC_WorldStatic);
-	StairMesh->bUseComplexAsSimpleCollision = true;
+	StairMesh->bUseComplexAsSimpleCollision = false;
+}
+
+void AWorldCreationStairActor::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	RebuildMesh();
+}
+
+void AWorldCreationStairActor::PostLoad()
+{
+	Super::PostLoad();
+	RebuildMesh();
+}
+
+void AWorldCreationStairActor::SetCreateCollision(bool bCreate)
+{
+	bCreatePhysicsCollision = bCreate;
+	if (StairMesh)
+	{
+		StairMesh->SetCollisionEnabled(bCreate ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+	}
+	if (CollisionBox)
+	{
+		CollisionBox->SetCollisionEnabled(bCreate ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+	}
+}
+
+void AWorldCreationStairActor::UpdateActorTransformFromParams()
+{
+	const FVector& S = StairParams.StartPoint;
+	const FVector& E = StairParams.EndPoint;
+	FVector Dir2D = E - S;
+	Dir2D.Z = 0.0f;
+	const float RunLength = Dir2D.Size();
+
+	const FVector Center((S.X + E.X) * 0.5f, (S.Y + E.Y) * 0.5f, S.Z);
+	SetActorLocation(Center);
+	if (RunLength > 0.1f)
+	{
+		SetActorRotation(FRotationMatrix::MakeFromX(Dir2D / RunLength).Rotator());
+	}
 }
 
 void AWorldCreationStairActor::SetStairParameters(const FStairParameters& InParams)
 {
 	StairParams = InParams;
+	StairParams.Width = FMath::Max(StairParams.Width, 1.0f);
+	StairParams.TotalHeight = FMath::Max(StairParams.TotalHeight, 1.0f);
+	StairParams.StepCount = FMath::Max(StairParams.StepCount, 1);
+
+	UpdateActorTransformFromParams();
 	RebuildMesh();
+}
+
+void AWorldCreationStairActor::SyncParametersFromActorTransform()
+{
+	FVector OldDir = StairParams.EndPoint - StairParams.StartPoint;
+	OldDir.Z = 0.0f;
+	const float HalfRun = OldDir.Size() * 0.5f;
+	if (HalfRun < 0.5f)
+	{
+		return;
+	}
+
+	const FVector ActorLoc = GetActorLocation();
+	FVector Forward = GetActorForwardVector();
+	Forward.Z = 0.0f;
+	if (!Forward.Normalize())
+	{
+		Forward = OldDir.GetSafeNormal2D();
+	}
+
+	const FVector NewStart = ActorLoc - Forward * HalfRun;
+	const FVector NewEnd = ActorLoc + Forward * HalfRun;
+
+	if (!NewStart.Equals(StairParams.StartPoint, 0.01f) || !NewEnd.Equals(StairParams.EndPoint, 0.01f))
+	{
+		StairParams.StartPoint = NewStart;
+		StairParams.EndPoint = NewEnd;
+		RebuildMesh();
+	}
 }
 
 void AWorldCreationStairActor::RebuildMesh()
 {
-	StairMesh->ClearAllMeshSections();
-
-	const FVector& S = StairParams.StartPoint;
-	const FVector& E = StairParams.EndPoint;
-	FVector ActorLoc = GetActorLocation();
-
-	FVector LS = S - ActorLoc;
-	FVector LE = E - ActorLoc;
-
-	float Width = StairParams.Width;
-	float TotalH = StairParams.TotalHeight;
-	int32 N = FMath::Max(StairParams.StepCount, 1);
-
-	FVector Dir2D = LE - LS;
-	Dir2D.Z = 0.0f;
-	float RunLength = Dir2D.Size();
-	if (RunLength < 1.0f) return;
-	Dir2D /= RunLength;
-
-	FVector Right = FVector::CrossProduct(FVector::UpVector, Dir2D);
-	float Hw = Width * 0.5f;
-	float StepDepth = RunLength / (float)N;
-	float StepHeight = TotalH / (float)N;
-
-	TArray<FVector> Verts;
-	TArray<int32> Tris;
-	TArray<FVector> Normals;
-	TArray<FVector2D> UVs;
-	TArray<FColor> Colors;
-	TArray<FProcMeshTangent> Tangents;
-
-	// 添加双面四边形（A→B→C→D 逆时针绕序）
-	auto AddQuad = [&](const FVector& A, const FVector& B, const FVector& C, const FVector& D,
-		const FVector& Normal)
+	if (!StairMesh)
 	{
-		int32 Base = Verts.Num();
-		Verts.Append({A, B, C, D});
-		// 正面：ABC 和 ACD
-		Tris.Append({Base, Base+1, Base+2, Base, Base+2, Base+3});
-		// 背面：ADC 和 ACB
-		Tris.Append({Base, Base+3, Base+2, Base, Base+2, Base+1});
-		for (int32 i = 0; i < 4; i++)
-		{
-			Normals.Add(Normal);
-			Colors.Add(FColor::White);
-			Tangents.Add(FProcMeshTangent(FVector::ForwardVector, false));
-		}
-		UVs.Append({FVector2D(0,0), FVector2D(1,0), FVector2D(1,1), FVector2D(0,1)});
-	};
+		return;
+	}
 
-	// 生成每个台阶
+	FVector Dir2D = StairParams.EndPoint - StairParams.StartPoint;
+	Dir2D.Z = 0.0f;
+	const float RunLength = Dir2D.Size();
+	if (RunLength < 1.0f)
+	{
+		StairMesh->ClearAllMeshSections();
+		StairMesh->ClearCollisionConvexMeshes();
+		return;
+	}
+
+	const float HalfRun = RunLength * 0.5f;
+	const float Width = FMath::Max(StairParams.Width, 1.0f);
+	const float HalfW = Width * 0.5f;
+	const float TotalH = FMath::Max(StairParams.TotalHeight, 1.0f);
+	const int32 N = FMath::Max(StairParams.StepCount, 1);
+
+	const float StepDepth = RunLength / static_cast<float>(N);
+	const float StepHeight = TotalH / static_cast<float>(N);
+	const float UVScale = FWorldCreationMeshBuilder::DefaultUVScale;
+
+	FWorldCreationMeshBuilder Builder;
+
+	// 局部坐标：X ∈ [-HalfRun, +HalfRun] (前进方向), Y ∈ [-HalfW, +HalfW], Z ∈ [0, TotalH]
 	for (int32 i = 0; i < N; i++)
 	{
-		float D0 = (float)i * StepDepth;
-		float D1 = (float)(i + 1) * StepDepth;
-		float Z0 = (float)i * StepHeight;
-		float Z1 = (float)(i + 1) * StepHeight;
+		const float D0 = static_cast<float>(i) * StepDepth;
+		const float D1 = static_cast<float>(i + 1) * StepDepth;
+		const float X0 = -HalfRun + D0;
+		const float X1 = -HalfRun + D1;
+		const float Z0 = static_cast<float>(i) * StepHeight;
+		const float Z1 = static_cast<float>(i + 1) * StepHeight;
 
-		// 四个角点（局部坐标，XY来自LS+Dir偏移，Z来自台阶高度）
-		FVector BL = LS + Dir2D * D0 - Right * Hw; // Bottom-Left
-		FVector BR = LS + Dir2D * D0 + Right * Hw; // Bottom-Right
-		FVector TL = LS + Dir2D * D1 - Right * Hw; // Top-Left (沿Run方向)
-		FVector TR = LS + Dir2D * D1 + Right * Hw; // Top-Right
+		// 1. 踏面（顶面，法线 +Z）
+		Builder.AddQuad(
+			FVector(X0, -HalfW, Z1), FVector(X0, HalfW, Z1),
+			FVector(X1, HalfW, Z1), FVector(X1, -HalfW, Z1),
+			FVector::UpVector,
+			FVector2D(D0 * UVScale, 0.0f),
+			FVector2D(D0 * UVScale, Width * UVScale),
+			FVector2D(D1 * UVScale, Width * UVScale),
+			FVector2D(D1 * UVScale, 0.0f));
 
-		// 1. 踏面（水平顶面）- 在 Z1 高度
-		AddQuad(
-			FVector(BL.X, BL.Y, Z1),
-			FVector(BR.X, BR.Y, Z1),
-			FVector(TR.X, TR.Y, Z1),
-			FVector(TL.X, TL.Y, Z1),
-			FVector::UpVector
-		);
+		// 2. 踢面（前立面，法线 -X）
+		Builder.AddQuad(
+			FVector(X0, -HalfW, Z0), FVector(X0, HalfW, Z0),
+			FVector(X0, HalfW, Z1), FVector(X0, -HalfW, Z1),
+			FVector(-1, 0, 0),
+			FVector2D(0.0f, Z0 * UVScale),
+			FVector2D(Width * UVScale, Z0 * UVScale),
+			FVector2D(Width * UVScale, Z1 * UVScale),
+			FVector2D(0.0f, Z1 * UVScale));
 
-		// 2. 竖面（立面）- 法线朝起点方向(-Dir)
-		AddQuad(
-			FVector(BL.X, BL.Y, Z0),
-			FVector(BR.X, BR.Y, Z0),
-			FVector(BR.X, BR.Y, Z1),
-			FVector(BL.X, BL.Y, Z1),
-			-Dir2D
-		);
+		// 3. 左侧完整实体立面（从 Z=0 到 Z=Z1，无重叠且天然封闭，法线 -Y）
+		Builder.AddQuad(
+			FVector(X0, -HalfW, 0.0f), FVector(X1, -HalfW, 0.0f),
+			FVector(X1, -HalfW, Z1), FVector(X0, -HalfW, Z1),
+			FVector(0, -1, 0),
+			FVector2D(D0 * UVScale, 0.0f),
+			FVector2D(D1 * UVScale, 0.0f),
+			FVector2D(D1 * UVScale, Z1 * UVScale),
+			FVector2D(D0 * UVScale, Z1 * UVScale));
 
-		// 3. 左侧面 - 从 Z0 到 Z1
-		AddQuad(
-			FVector(BL.X, BL.Y, Z0),
-			FVector(BL.X, BL.Y, Z1),
-			FVector(TL.X, TL.Y, Z1),
-			FVector(TL.X, TL.Y, Z0),
-			-Right
-		);
-
-		// 4. 右侧面 - 从 Z0 到 Z1
-		AddQuad(
-			FVector(BR.X, BR.Y, Z0),
-			FVector(TR.X, TR.Y, Z0),
-			FVector(TR.X, TR.Y, Z1),
-			FVector(BR.X, BR.Y, Z1),
-			Right
-		);
+		// 4. 右侧完整实体立面（从 Z=0 到 Z=Z1，法线 +Y）
+		Builder.AddQuad(
+			FVector(X0, HalfW, 0.0f), FVector(X1, HalfW, 0.0f),
+			FVector(X1, HalfW, Z1), FVector(X0, HalfW, Z1),
+			FVector(0, 1, 0),
+			FVector2D(D0 * UVScale, 0.0f),
+			FVector2D(D1 * UVScale, 0.0f),
+			FVector2D(D1 * UVScale, Z1 * UVScale),
+			FVector2D(D0 * UVScale, Z1 * UVScale));
 	}
 
-	// 底面封闭
+	// 5. 底面（Z = 0，法线 -Z）
+	Builder.AddQuad(
+		FVector(-HalfRun, -HalfW, 0.0f), FVector(HalfRun, -HalfW, 0.0f),
+		FVector(HalfRun, HalfW, 0.0f), FVector(-HalfRun, HalfW, 0.0f),
+		FVector::DownVector,
+		FVector2D(0.0f, 0.0f),
+		FVector2D(RunLength * UVScale, 0.0f),
+		FVector2D(RunLength * UVScale, Width * UVScale),
+		FVector2D(0.0f, Width * UVScale));
+
+	// 6. 背面（X = +HalfRun，法线 +X）
+	Builder.AddQuad(
+		FVector(HalfRun, -HalfW, 0.0f), FVector(HalfRun, HalfW, 0.0f),
+		FVector(HalfRun, HalfW, TotalH), FVector(HalfRun, -HalfW, TotalH),
+		FVector(1, 0, 0),
+		FVector2D(0.0f, 0.0f),
+		FVector2D(Width * UVScale, 0.0f),
+		FVector2D(Width * UVScale, TotalH * UVScale),
+		FVector2D(0.0f, TotalH * UVScale));
+
+	Builder.ApplyToComponent(StairMesh, bCreatePhysicsCollision);
+
+	// 简洁凸包碰撞
+	StairMesh->ClearCollisionConvexMeshes();
+	if (bCreatePhysicsCollision)
 	{
-		FVector BL = LS - Right * Hw;
-		FVector BR = LS + Right * Hw;
-		FVector TL = LS + Dir2D * RunLength - Right * Hw;
-		FVector TR = LS + Dir2D * RunLength + Right * Hw;
-		float ZBot = 0.0f;
-
-		AddQuad(
-			FVector(BL.X, BL.Y, ZBot),
-			FVector(TL.X, TL.Y, ZBot),
-			FVector(TR.X, TR.Y, ZBot),
-			FVector(BR.X, BR.Y, ZBot),
-			FVector::DownVector
-		);
-
-		// 最后一个台阶的背面 — 法线朝终点方向(+Dir)
-		float ZN = TotalH;
-		AddQuad(
-			FVector(TL.X, TL.Y, 0.0f),
-			FVector(TR.X, TR.Y, 0.0f),
-			FVector(TR.X, TR.Y, ZN),
-			FVector(TL.X, TL.Y, ZN),
-			Dir2D
-		);
-	}
-
-	// 整体左侧封闭面（阶梯状轮廓）
-	{
-		// 左侧多边形顶点（从下往上，阶梯状）
-		TArray<FVector> LeftProfile;
-		// 起点：左下角
-		FVector StartLeft = LS - Right * Hw;
-		LeftProfile.Add(FVector(StartLeft.X, StartLeft.Y, 0.0f));
-		// 每个台阶的左上角
-		for (int32 i = 0; i < N; i++)
+		StairMesh->bUseComplexAsSimpleCollision = false;
+		if (StairParams.bUseRampSimpleCollision)
 		{
-			float D = (float)(i + 1) * StepDepth;
-			float Z = (float)(i + 1) * StepHeight;
-			FVector P = LS + Dir2D * D - Right * Hw;
-			LeftProfile.Add(FVector(P.X, P.Y, Z));
+			// 单一平滑斜坡楔体，角色走动无台阶卡顿
+			TArray<FVector> WedgeHull = {
+				FVector(-HalfRun, -HalfW, 0.0f),
+				FVector(-HalfRun,  HalfW, 0.0f),
+				FVector( HalfRun, -HalfW, 0.0f),
+				FVector( HalfRun,  HalfW, 0.0f),
+				FVector( HalfRun, -HalfW, TotalH),
+				FVector( HalfRun,  HalfW, TotalH)
+			};
+			StairMesh->AddCollisionConvexMesh(WedgeHull);
 		}
-		// 终点：右下角（回到起点闭合）
-		FVector EndLeft = LS + Dir2D * RunLength - Right * Hw;
-		LeftProfile.Add(FVector(EndLeft.X, EndLeft.Y, 0.0f));
-
-		// 用三角形扇形绘制左侧封闭面
-		int32 NumPts = LeftProfile.Num();
-		for (int32 i = 0; i < NumPts - 2; i++)
+		else
 		{
-			int32 Base = Verts.Num();
-			Verts.Add(LeftProfile[0]);
-			Verts.Add(LeftProfile[i + 1]);
-			Verts.Add(LeftProfile[i + 2]);
-			// 正面
-			Tris.Add(Base); Tris.Add(Base + 1); Tris.Add(Base + 2);
-			// 背面
-			Tris.Add(Base); Tris.Add(Base + 2); Tris.Add(Base + 1);
-			for (int32 j = 0; j < 3; j++)
+			// 逐级台阶凸包
+			for (int32 i = 0; i < N; i++)
 			{
-				Normals.Add(-Right);
-				Colors.Add(FColor::White);
-				Tangents.Add(FProcMeshTangent(Dir2D, false));
+				const float X0 = -HalfRun + static_cast<float>(i) * StepDepth;
+				const float X1 = -HalfRun + static_cast<float>(i + 1) * StepDepth;
+				const float Z1 = static_cast<float>(i + 1) * StepHeight;
+				TArray<FVector> StepHull = {
+					FVector(X0, -HalfW, 0.0f), FVector(X1, -HalfW, 0.0f),
+					FVector(X1,  HalfW, 0.0f), FVector(X0,  HalfW, 0.0f),
+					FVector(X0, -HalfW, Z1),   FVector(X1, -HalfW, Z1),
+					FVector(X1,  HalfW, Z1),   FVector(X0,  HalfW, Z1)
+				};
+				StairMesh->AddCollisionConvexMesh(StepHull);
 			}
-			UVs.Add(FVector2D(0, 0));
-			UVs.Add(FVector2D(1, 0));
-			UVs.Add(FVector2D(0.5f, 1));
 		}
+		StairMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		StairMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
 	}
-
-	// 整体右侧封闭面（阶梯状轮廓）
+	else
 	{
-		TArray<FVector> RightProfile;
-		// 起点：右下角
-		FVector StartRight = LS + Right * Hw;
-		RightProfile.Add(FVector(StartRight.X, StartRight.Y, 0.0f));
-		// 每个台阶的右上角
-		for (int32 i = 0; i < N; i++)
-		{
-			float D = (float)(i + 1) * StepDepth;
-			float Z = (float)(i + 1) * StepHeight;
-			FVector P = LS + Dir2D * D + Right * Hw;
-			RightProfile.Add(FVector(P.X, P.Y, Z));
-		}
-		// 终点：右下角（回到起点闭合）
-		FVector EndRight = LS + Dir2D * RunLength + Right * Hw;
-		RightProfile.Add(FVector(EndRight.X, EndRight.Y, 0.0f));
-
-		// 用三角形扇形绘制右侧封闭面
-		int32 NumPts = RightProfile.Num();
-		for (int32 i = 0; i < NumPts - 2; i++)
-		{
-			int32 Base = Verts.Num();
-			Verts.Add(RightProfile[0]);
-			Verts.Add(RightProfile[i + 2]);
-			Verts.Add(RightProfile[i + 1]);
-			// 正面
-			Tris.Add(Base); Tris.Add(Base + 1); Tris.Add(Base + 2);
-			// 背面
-			Tris.Add(Base); Tris.Add(Base + 2); Tris.Add(Base + 1);
-			for (int32 j = 0; j < 3; j++)
-			{
-				Normals.Add(Right);
-				Colors.Add(FColor::White);
-				Tangents.Add(FProcMeshTangent(Dir2D, false));
-			}
-			UVs.Add(FVector2D(0, 0));
-			UVs.Add(FVector2D(1, 0));
-			UVs.Add(FVector2D(0.5f, 1));
-		}
+		StairMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
 
-	StairMesh->CreateMeshSection(0, Verts, Tris, Normals, UVs, Colors, Tangents, bCreatePhysicsCollision);
-
-	// 双面材质
-	UMaterialInterface* MatToUse = StairParams.StairMaterial;
+	// 直接赋予材质，不再每次重建泄漏动态双面材质实例
+	UMaterialInterface* MatToUse = StairParams.StairMaterial.Get();
 	if (!MatToUse)
-		MatToUse = UMaterial::GetDefaultMaterial(EMaterialDomain::MD_Surface);
-
-	UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(MatToUse, this);
-	if (MID)
 	{
-		MID->BasePropertyOverrides.bOverride_TwoSided = true;
-		MID->BasePropertyOverrides.TwoSided = true;
-		StairMesh->SetMaterial(0, MID);
+		MatToUse = UMaterial::GetDefaultMaterial(EMaterialDomain::MD_Surface);
 	}
+	StairMesh->SetMaterial(0, MatToUse);
 
-	// 更新碰撞盒以匹配网格范围
-	UpdateCollisionBox();
+	UpdateCollisionBox(HalfRun, HalfW, TotalH);
 }
 
-void AWorldCreationStairActor::UpdateCollisionBox()
+void AWorldCreationStairActor::UpdateCollisionBox(float HalfRun, float HalfW, float TotalH)
 {
-	if (!CollisionBox || !StairMesh) return;
-
-	// 计算楼梯的实际边界框
-	const FVector& S = StairParams.StartPoint;
-	const FVector& E = StairParams.EndPoint;
-	FVector ActorLoc = GetActorLocation();
-
-	FVector LS = S - ActorLoc;
-	FVector LE = E - ActorLoc;
-
-	float Width = StairParams.Width;
-	float TotalH = StairParams.TotalHeight;
-
-	FVector Dir2D = LE - LS;
-	Dir2D.Z = 0.0f;
-	float RunLength = Dir2D.Size();
-	if (RunLength < 1.0f) return;
-	Dir2D /= RunLength;
-
-	FVector Right = FVector::CrossProduct(FVector::UpVector, Dir2D);
-	float Hw = Width * 0.5f;
-
-	// 计算边界框的最小和最大点
-	FVector MinPoint = LS - Right * Hw;
-	FVector MaxPoint = LS + Dir2D * RunLength + Right * Hw;
-	MaxPoint.Z = TotalH;
-
-	// 计算范围（半尺寸）
-	FVector Extent = (MaxPoint - MinPoint) * 0.5f;
-
-	// 只设置 BoxComponent 的大小，不移动位置（BoxComponent 是 Root，移动会导致 Actor 飘移）
-	CollisionBox->SetBoxExtent(Extent);
+	if (!CollisionBox)
+	{
+		return;
+	}
+	CollisionBox->SetBoxExtent(FVector(HalfRun, HalfW, TotalH));
 }
 
-void AWorldCreationStairActor::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
+#if WITH_EDITOR
+void AWorldCreationStairActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
+	UpdateActorTransformFromParams();
 	RebuildMesh();
 }
 
 void AWorldCreationStairActor::PostEditMove(bool bFinished)
 {
 	Super::PostEditMove(bFinished);
-
-	// 当使用 Transform Gizmo 移动 Actor 时，更新 StartPoint 和 EndPoint
-	FVector NewActorLoc = GetActorLocation();
-	FVector OldCenter = (StairParams.StartPoint + StairParams.EndPoint) * 0.5f;
-	FVector Delta = NewActorLoc - OldCenter;
-
-	// 只有当位置真正改变时才更新
-	if (!Delta.IsNearlyZero())
-	{
-		StairParams.StartPoint += Delta;
-		StairParams.EndPoint += Delta;
-		RebuildMesh();
-	}
+	SyncParametersFromActorTransform();
 }
+
+void AWorldCreationStairActor::PostEditUndo()
+{
+	Super::PostEditUndo();
+	UpdateActorTransformFromParams();
+	RebuildMesh();
+}
+#endif

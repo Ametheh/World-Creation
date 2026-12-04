@@ -5,13 +5,12 @@
 #include "InteractiveToolBuilder.h"
 #include "BaseTools/ClickDragTool.h"
 #include "WorldCreationRampActor.h"
-#include "WorldCreationCommandHistory.h"
 #include "WorldCreationRampTool.generated.h"
 
 class UWorldCreationEditorMode;
 
 UCLASS(Transient)
-class WORLDCREATION_API UWorldCreationRampToolProperties : public UInteractiveToolPropertySet
+class WORLDCREATIONEDITOR_API UWorldCreationRampToolProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 
@@ -45,13 +44,6 @@ public:
 	UPROPERTY(EditAnywhere, Category = "操作", meta = (DisplayName = "显示锚点"))
 	bool bShowAnchors = false;
 
-	// === 撤回重做 ===
-	UPROPERTY(EditAnywhere, Category = "操作", meta = (DisplayName = "撤回"))
-	bool bUndo = false;
-
-	UPROPERTY(EditAnywhere, Category = "操作", meta = (DisplayName = "重做"))
-	bool bRedo = false;
-
 	UPROPERTY(VisibleAnywhere, Category = "信息", meta = (DisplayName = "当前长度"))
 	float CurrentLength = 0.0f;
 
@@ -63,7 +55,7 @@ public:
 };
 
 UCLASS()
-class WORLDCREATION_API UWorldCreationRampToolBuilder : public UInteractiveToolBuilder
+class WORLDCREATIONEDITOR_API UWorldCreationRampToolBuilder : public UInteractiveToolBuilder
 {
 	GENERATED_BODY()
 
@@ -76,7 +68,7 @@ public:
 };
 
 UCLASS()
-class WORLDCREATION_API UWorldCreationRampTool : public UInteractiveTool, public IClickDragBehaviorTarget
+class WORLDCREATIONEDITOR_API UWorldCreationRampTool : public UInteractiveTool, public IClickDragBehaviorTarget
 {
 	GENERATED_BODY()
 
@@ -85,6 +77,7 @@ public:
 	void SetParentMode(UWorldCreationEditorMode* InMode);
 
 	virtual void Setup() override;
+	virtual void Shutdown(EToolShutdownType ShutdownType) override;
 	virtual void Render(IToolsContextRenderAPI* RenderAPI) override;
 	virtual void DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI) override;
 	virtual void OnPropertyModified(UObject* PropertySet, FProperty* Property) override;
@@ -94,6 +87,8 @@ public:
 	virtual void OnClickDrag(const FInputDeviceRay& DragPos) override;
 	virtual void OnClickRelease(const FInputDeviceRay& ReleasePos) override;
 	virtual void OnTerminateDragSequence() override;
+
+	void CancelDrawing();
 
 protected:
 	FInputRayHit FindRayHit(const FRay& WorldRay, FVector& HitPos);

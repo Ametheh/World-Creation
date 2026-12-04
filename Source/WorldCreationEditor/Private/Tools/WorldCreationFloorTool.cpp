@@ -11,6 +11,9 @@
 #include "Engine/Canvas.h"
 #include "CanvasItem.h"
 #include "CollisionQueryParams.h"
+#include "ScopedTransaction.h"
+
+#define LOCTEXT_NAMESPACE "WorldCreationFloorTool"
 
 // ===== Properties =====
 
@@ -23,10 +26,8 @@ UWorldCreationFloorToolProperties::UWorldCreationFloorToolProperties()
 	GridSize = 10;
 	bSnapToWallTops = true;
 	SnapAnchorThreshold = 30;
-	bFinishDrawing = false;
-	bClosePolygon = false;
 	VertexCount = 0;
-	StatusText = TEXT("点击放置第一个顶点");
+	StatusText = TEXT("点击放置第一个顶点（Enter 闭合 / Backspace 回退 / Esc 取消）");
 }
 
 // ===== Tool Builder =====
@@ -62,7 +63,7 @@ void UWorldCreationFloorTool::Setup()
 	if (ParentMode)
 	{
 		Properties->FloorThickness = ParentMode->SavedFloorThickness;
-		Properties->FloorHeight = ParentMode->SavedFloorHeight;
+		Properties->FloorHeight = FMath::RoundToInt(ParentMode->GetActiveWorkPlaneZ());
 		Properties->FloorMaterial = ParentMode->SavedFloorMaterial;
 		Properties->bEnableGridSnap = ParentMode->SavedFloorGridSnap;
 		Properties->GridSize = ParentMode->SavedFloorGridSize;
@@ -138,13 +139,44 @@ void UWorldCreationFloorTool::Shutdown(EToolShutdownType ShutdownType)
 
 FInputRayHit UWorldCreationFloorTool::FindRayHit(const FRay& WorldRay, FVector& HitPos)
 {
+	const float PlaneZ = Properties ? static_cast<float>(Properties->FloorHeight) : (ParentMode ? ParentMode->GetActiveWorkPlaneZ() : 0.0f);
+	const bool bLockWorkPlane = ParentMode ? ParentMode->bLockToWorkPlane : true;
+
+	if (bLockWorkPlane)
+	{
+		if (FMath::Abs(WorldRay.Direction.Z) > 0.001f)
+		{
+			const float T = (PlaneZ - WorldRay.Origin.Z) / WorldRay.Direction.Z;
+			if (T > 0.0f)
+			{
+				HitPos = WorldRay.Origin + WorldRay.Direction * T;
+				return FInputRayHit(T);
+			}
+		}
+		return FInputRayHit();
+	}
+
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(FloorToolTrace), true);
+	if (PreviewFloorActor)
+	{
+		Params.AddIgnoredActor(PreviewFloorActor);
+	}
 	FHitResult HitResult;
-	bool bHit = TargetWorld->LineTraceSingleByChannel(HitResult, WorldRay.Origin, WorldRay.Origin + WorldRay.Direction * 10000.0f, ECC_Visibility, Params);
+	bool bHit = TargetWorld->LineTraceSingleByChannel(HitResult, WorldRay.Origin, WorldRay.Origin + WorldRay.Direction * 100000.0f, ECC_Visibility, Params);
 	if (bHit)
 	{
 		HitPos = HitResult.ImpactPoint;
 		return FInputRayHit(HitResult.Distance);
+	}
+
+	if (FMath::Abs(WorldRay.Direction.Z) > 0.001f)
+	{
+		const float T = (PlaneZ - WorldRay.Origin.Z) / WorldRay.Direction.Z;
+		if (T > 0.0f)
+		{
+			HitPos = WorldRay.Origin + WorldRay.Direction * T;
+			return FInputRayHit(T);
+		}
 	}
 	return FInputRayHit();
 }
@@ -169,7 +201,7 @@ void UWorldCreationFloorTool::RefreshAnchorsFromWorld()
 
 	for (AActor* Actor : TargetWorld->PersistentLevel->Actors)
 	{
-		if (!Actor || !IsValid(Actor)) continue;
+		if (!Actor || !IsValid(Actor) || Actor->HasAnyFlags(RF_Transient) || Actor->IsTemporarilyHiddenInEditor()) continue;
 		if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Actor))
 		{
 			const FWallParameters& P = W->GetWallParameters();
@@ -270,8 +302,13 @@ void UWorldCreationFloorTool::UpdatePreview()
 	{
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.bAllowDuringConstructionScript = true;
+		SpawnParams.ObjectFlags = RF_Transient;
 		PreviewFloorActor = TargetWorld->SpawnActor<AWorldCreationFloorActor>(AWorldCreationFloorActor::StaticClass(), FTransform::Identity, SpawnParams);
-		PreviewFloorActor->SetActorLabel(TEXT("PreviewFloor"));
+		if (PreviewFloorActor)
+		{
+			PreviewFloorActor->SetCreateCollision(false);
+			PreviewFloorActor->SetActorLabel(TEXT("PreviewFloor"));
+		}
 	}
 
 	FFloorParameters FloorParams;
@@ -322,20 +359,36 @@ void UWorldCreationFloorTool::ClosePolygon()
 
 void UWorldCreationFloorTool::SpawnFloorActor()
 {
-	if (CurrentVertices.Num() < 3) return;
+	if (CurrentVertices.Num() < 3 || !TargetWorld) return;
+
+	FScopedTransaction Transaction(LOCTEXT("SpawnFloorTransaction", "绘制楼板"));
+
+	// 将楼板 Actor 原点放在多边形质心，便于 Gizmo 与烘焙居中
+	FVector Centroid = FVector::ZeroVector;
+	for (const FVector& V : CurrentVertices)
+	{
+		Centroid += V;
+	}
+	Centroid /= static_cast<float>(CurrentVertices.Num());
+	Centroid.Z = static_cast<float>(Properties->FloorHeight);
 
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.bAllowDuringConstructionScript = true;
-	AWorldCreationFloorActor* FloorActor = TargetWorld->SpawnActor<AWorldCreationFloorActor>(AWorldCreationFloorActor::StaticClass(), FTransform::Identity, SpawnParams);
+	SpawnParams.ObjectFlags = RF_Transactional;
+	AWorldCreationFloorActor* FloorActor = TargetWorld->SpawnActor<AWorldCreationFloorActor>(
+		AWorldCreationFloorActor::StaticClass(), FTransform(Centroid), SpawnParams);
 
 	if (FloorActor)
 	{
+		FloorActor->Modify();
 		FFloorParameters FloorParams;
-		FloorParams.Thickness = (float)Properties->FloorThickness;
-		FloorParams.Height = (float)Properties->FloorHeight;
+		FloorParams.Thickness = static_cast<float>(Properties->FloorThickness);
+		FloorParams.Height = static_cast<float>(Properties->FloorHeight);
 		FloorParams.FloorMaterial = Properties->FloorMaterial;
+		FloorParams.FloorLevel = ParentMode ? ParentMode->ActiveFloorLevel : 0;
 		FloorActor->SetFloorParameters(FloorParams);
 		FloorActor->SetVertices(CurrentVertices);
+		FloorActor->SetActorLabel(FString::Printf(TEXT("Floor_%d"), SpawnedFloors.Num()));
 		SpawnedFloors.Add(FloorActor);
 	}
 }
@@ -357,6 +410,46 @@ void UWorldCreationFloorTool::FinishDrawing()
 	}
 }
 
+void UWorldCreationFloorTool::SyncHeightFromWorkPlane()
+{
+	if (ParentMode && Properties)
+	{
+		Properties->FloorHeight = FMath::RoundToInt(ParentMode->GetActiveWorkPlaneZ());
+		UpdatePreview();
+	}
+}
+
+void UWorldCreationFloorTool::TriggerClosePolygon()
+{
+	if (CurrentVertices.Num() >= 3)
+	{
+		ClosePolygon();
+	}
+}
+
+void UWorldCreationFloorTool::RemoveLastVertex()
+{
+	if (CurrentVertices.Num() > 0)
+	{
+		CurrentVertices.Pop();
+		bIsDrawing = CurrentVertices.Num() > 0;
+		UpdatePreview();
+		UpdateStatusText();
+	}
+}
+
+void UWorldCreationFloorTool::CancelDrawing()
+{
+	CurrentVertices.Empty();
+	bIsDrawing = false;
+	if (PreviewFloorActor)
+	{
+		PreviewFloorActor->Destroy();
+		PreviewFloorActor = nullptr;
+	}
+	UpdateStatusText();
+}
+
 void UWorldCreationFloorTool::OnPropertyModified(UObject* PropertySet, FProperty* Property)
 {
 	// 将参数保存到持久化
@@ -371,30 +464,17 @@ void UWorldCreationFloorTool::OnPropertyModified(UObject* PropertySet, FProperty
 		ParentMode->SavedFloorSnapThreshold = Properties->SnapAnchorThreshold;
 	}
 
-	if (!Property) return;
-	FName PropName = Property->GetFName();
-
-	if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationFloorToolProperties, bFinishDrawing))
-	{
-		Properties->bFinishDrawing = false;
-		FinishDrawing();
-	}
-	else if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationFloorToolProperties, bClosePolygon))
-	{
-		Properties->bClosePolygon = false;
-		if (CurrentVertices.Num() >= 3)
-			ClosePolygon();
-	}
-	else
-	{
-		UpdatePreview();
-	}
+	UpdatePreview();
 }
 
 // ===== Render =====
 
 void UWorldCreationFloorTool::Render(IToolsContextRenderAPI* RenderAPI)
 {
+	if (ParentMode)
+	{
+		ParentMode->RenderWorkPlaneGrid(RenderAPI);
+	}
 	FPrimitiveDrawInterface* PDI = RenderAPI->GetPrimitiveDrawInterface();
 
 	// 绘制墙顶锚点
@@ -447,3 +527,5 @@ void UWorldCreationFloorTool::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* R
 		Canvas->DrawItem(TextItem);
 	}
 }
+
+#undef LOCTEXT_NAMESPACE

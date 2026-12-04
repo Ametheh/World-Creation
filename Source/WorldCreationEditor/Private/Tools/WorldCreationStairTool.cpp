@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "WorldCreationRampTool.h"
+#include "WorldCreationStairTool.h"
 #include "WorldCreationEditorMode.h"
 #include "WorldCreationWallActor.h"
 #include "WorldCreationStairActor.h"
@@ -11,81 +11,89 @@
 #include "CollisionQueryParams.h"
 #include "Engine/World.h"
 #include "Engine/HitResult.h"
+#include "ScopedTransaction.h"
 #include "CanvasTypes.h"
 #include "CanvasItem.h"
 
-#define LOCTEXT_NAMESPACE "WorldCreationRampTool"
+#define LOCTEXT_NAMESPACE "WorldCreationStairTool"
 
-UInteractiveTool* UWorldCreationRampToolBuilder::BuildTool(const FToolBuilderState& SceneState) const
+UInteractiveTool* UWorldCreationStairToolBuilder::BuildTool(const FToolBuilderState& SceneState) const
 {
-	UWorldCreationRampTool* NewTool = NewObject<UWorldCreationRampTool>(SceneState.ToolManager);
+	UWorldCreationStairTool* NewTool = NewObject<UWorldCreationStairTool>(SceneState.ToolManager);
 	NewTool->SetWorld(SceneState.World);
 	if (ParentMode) NewTool->SetParentMode(ParentMode);
 	return NewTool;
 }
 
-UWorldCreationRampToolProperties::UWorldCreationRampToolProperties()
+UWorldCreationStairToolProperties::UWorldCreationStairToolProperties()
 {
-	RampWidth = 100;
-	StartHeight = 0;
-	EndHeight = 100;
-	RampMaterial = nullptr;
+	StairWidth = 120;
+	StairHeight = 150;
+	StepCount = 10;
+	StairMaterial = nullptr;
 	bEnableAngleSnap = false;
 	SnapAngle = 15;
 	bEnableLengthSnap = false;
 	SnapLength = 100;
 	bShowAnchors = false;
-	bUndo = false;
-	bRedo = false;
 	CurrentLength = 0.0f;
-	RampCount = 0;
+	StairCount = 0;
 	StatusText = TEXT("点击设置起点");
 }
 
-void UWorldCreationRampTool::SetWorld(UWorld* World)
+void UWorldCreationStairTool::SetWorld(UWorld* World)
 {
 	check(World);
 	TargetWorld = World;
 }
 
-void UWorldCreationRampTool::SetParentMode(UWorldCreationEditorMode* InMode)
+void UWorldCreationStairTool::SetParentMode(UWorldCreationEditorMode* InMode)
 {
 	ParentMode = InMode;
 }
 
-void UWorldCreationRampTool::RefreshAnchorsFromWorld()
+void UWorldCreationStairTool::RefreshAnchorsFromWorld()
 {
 	PersistentAnchors.Empty();
 	if (TargetWorld && TargetWorld->PersistentLevel)
 	{
 		for (AActor* Actor : TargetWorld->PersistentLevel->Actors)
 		{
-			if (Actor && IsValid(Actor))
+			if (Actor && IsValid(Actor) && !Actor->HasAnyFlags(RF_Transient) && !Actor->IsTemporarilyHiddenInEditor())
 			{
 				if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Actor))
 				{
 					const FWallParameters& P = W->GetWallParameters();
-					PersistentAnchors.AddUnique(P.StartPoint);
-					PersistentAnchors.AddUnique(P.EndPoint);
+					if (!ParentMode || P.FloorLevel == ParentMode->ActiveFloorLevel)
+					{
+						PersistentAnchors.AddUnique(P.StartPoint);
+						PersistentAnchors.AddUnique(P.EndPoint);
+					}
 				}
 				else if (AWorldCreationStairActor* S = Cast<AWorldCreationStairActor>(Actor))
 				{
 					const FStairParameters& P = S->GetStairParameters();
-					PersistentAnchors.AddUnique(P.StartPoint);
-					PersistentAnchors.AddUnique(P.EndPoint);
+					if (!ParentMode || P.FloorLevel == ParentMode->ActiveFloorLevel)
+					{
+						PersistentAnchors.AddUnique(P.StartPoint);
+						PersistentAnchors.AddUnique(P.EndPoint);
+					}
 				}
 				else if (AWorldCreationRampActor* R = Cast<AWorldCreationRampActor>(Actor))
 				{
 					const FRampParameters& P = R->GetRampParameters();
-					PersistentAnchors.AddUnique(P.StartPoint);
-					PersistentAnchors.AddUnique(P.EndPoint);
+					if (!ParentMode || P.FloorLevel == ParentMode->ActiveFloorLevel)
+					{
+						PersistentAnchors.AddUnique(P.StartPoint);
+						PersistentAnchors.AddUnique(P.EndPoint);
+					}
 				}
 			}
 		}
 	}
 }
 
-void UWorldCreationRampTool::Setup()
+void UWorldCreationStairTool::Setup()
 {
 	UInteractiveTool::Setup();
 
@@ -166,33 +174,40 @@ void UWorldCreationRampTool::Setup()
 	};
 	AddInputBehavior(HoverBehavior);
 
-	Properties = NewObject<UWorldCreationRampToolProperties>(this, "Ramp Settings");
+	Properties = NewObject<UWorldCreationStairToolProperties>(this, "Stair Settings");
 	AddToolPropertySource(Properties);
 
 	// 从 EditorMode 恢复持久化参数
 	if (ParentMode)
 	{
-		Properties->RampWidth = ParentMode->SavedRampWidth;
-		Properties->StartHeight = ParentMode->SavedRampStartHeight;
-		Properties->EndHeight = ParentMode->SavedRampEndHeight;
-		Properties->RampMaterial = ParentMode->SavedRampMaterial;
-		Properties->bEnableAngleSnap = ParentMode->SavedRampEnableAngleSnap;
-		Properties->SnapAngle = ParentMode->SavedRampSnapAngle;
-		Properties->bEnableLengthSnap = ParentMode->SavedRampEnableLengthSnap;
-		Properties->SnapLength = ParentMode->SavedRampSnapLength;
-		Properties->bShowAnchors = ParentMode->SavedRampShowAnchors;
+		Properties->StairWidth = ParentMode->SavedStairWidth;
+		Properties->StairHeight = ParentMode->SavedStairHeight;
+		Properties->StepCount = ParentMode->SavedStepCount;
+		Properties->StairMaterial = ParentMode->SavedStairMaterial;
+		Properties->bEnableAngleSnap = ParentMode->SavedStairEnableAngleSnap;
+		Properties->SnapAngle = ParentMode->SavedStairSnapAngle;
+		Properties->bEnableLengthSnap = ParentMode->SavedStairEnableLengthSnap;
+		Properties->SnapLength = ParentMode->SavedStairSnapLength;
+		Properties->bShowAnchors = ParentMode->SavedStairShowAnchors;
 	}
 
 	RefreshAnchorsFromWorld();
 }
 
-FInputRayHit UWorldCreationRampTool::CanBeginClickDragSequence(const FInputDeviceRay& PressPos)
+void UWorldCreationStairTool::Shutdown(EToolShutdownType ShutdownType)
+{
+	bIsDrawing = false;
+	bDragActive = false;
+	UInteractiveTool::Shutdown(ShutdownType);
+}
+
+FInputRayHit UWorldCreationStairTool::CanBeginClickDragSequence(const FInputDeviceRay& PressPos)
 {
 	FVector Temp;
 	return FindRayHit(PressPos.WorldRay, Temp);
 }
 
-void UWorldCreationRampTool::OnClickPress(const FInputDeviceRay& PressPos)
+void UWorldCreationStairTool::OnClickPress(const FInputDeviceRay& PressPos)
 {
 	FVector HitPos;
 	FInputRayHit HitResult = FindRayHit(PressPos.WorldRay, HitPos);
@@ -203,10 +218,10 @@ void UWorldCreationRampTool::OnClickPress(const FInputDeviceRay& PressPos)
 	EndPoint = StartPoint;
 	bIsDrawing = true;
 	bDragActive = true;
-	Properties->StatusText = TEXT("拖动设置坡道长度");
+	Properties->StatusText = TEXT("拖动设置楼梯长度");
 }
 
-void UWorldCreationRampTool::OnClickDrag(const FInputDeviceRay& DragPos)
+void UWorldCreationStairTool::OnClickDrag(const FInputDeviceRay& DragPos)
 {
 	if (!bDragActive) return;
 
@@ -229,18 +244,18 @@ void UWorldCreationRampTool::OnClickDrag(const FInputDeviceRay& DragPos)
 	}
 }
 
-void UWorldCreationRampTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
+void UWorldCreationStairTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
 {
 	if (!bDragActive) return;
 	bDragActive = false;
 
 	if (Properties->CurrentLength >= 10.0f)
-		SpawnRampActor();
+		SpawnStairActor();
 
 	StopDrawing();
 }
 
-void UWorldCreationRampTool::OnTerminateDragSequence()
+void UWorldCreationStairTool::OnTerminateDragSequence()
 {
 	if (bDragActive)
 	{
@@ -249,92 +264,106 @@ void UWorldCreationRampTool::OnTerminateDragSequence()
 	}
 }
 
-void UWorldCreationRampTool::OnPropertyModified(UObject* PropertySet, FProperty* Property)
+void UWorldCreationStairTool::OnPropertyModified(UObject* PropertySet, FProperty* Property)
 {
 	if (PropertySet == Properties)
 	{
-		// 处理撤回操作
-		if (Properties->bUndo)
-		{
-			Properties->bUndo = false;
-			UWorldCreationCommandHistory::Get()->Undo();
-			if (Properties->bShowAnchors)
-				RefreshAnchorsFromWorld();
-			return;
-		}
-
-		// 处理重做操作
-		if (Properties->bRedo)
-		{
-			Properties->bRedo = false;
-			UWorldCreationCommandHistory::Get()->Redo();
-			if (Properties->bShowAnchors)
-				RefreshAnchorsFromWorld();
-			return;
-		}
-
-		if (Properties->bShowAnchors) RefreshAnchorsFromWorld();
+		if (Properties->bShowAnchors)
+			RefreshAnchorsFromWorld();
 
 		// 保存参数到 EditorMode
 		if (ParentMode)
 		{
-			ParentMode->SavedRampWidth = Properties->RampWidth;
-			ParentMode->SavedRampStartHeight = Properties->StartHeight;
-			ParentMode->SavedRampEndHeight = Properties->EndHeight;
-			ParentMode->SavedRampMaterial = Properties->RampMaterial;
-			ParentMode->SavedRampEnableAngleSnap = Properties->bEnableAngleSnap;
-			ParentMode->SavedRampSnapAngle = Properties->SnapAngle;
-			ParentMode->SavedRampEnableLengthSnap = Properties->bEnableLengthSnap;
-			ParentMode->SavedRampSnapLength = Properties->SnapLength;
-			ParentMode->SavedRampShowAnchors = Properties->bShowAnchors;
+			ParentMode->SavedStairWidth = Properties->StairWidth;
+			ParentMode->SavedStairHeight = Properties->StairHeight;
+			ParentMode->SavedStepCount = Properties->StepCount;
+			ParentMode->SavedStairMaterial = Properties->StairMaterial;
+			ParentMode->SavedStairEnableAngleSnap = Properties->bEnableAngleSnap;
+			ParentMode->SavedStairSnapAngle = Properties->SnapAngle;
+			ParentMode->SavedStairEnableLengthSnap = Properties->bEnableLengthSnap;
+			ParentMode->SavedStairSnapLength = Properties->SnapLength;
+			ParentMode->SavedStairShowAnchors = Properties->bShowAnchors;
 		}
 	}
 }
 
-void UWorldCreationRampTool::SpawnRampActor()
+void UWorldCreationStairTool::SpawnStairActor()
 {
 	if (!TargetWorld) return;
 
-	// 创建命令
-	USpawnRampCommand* Command = NewObject<USpawnRampCommand>(this);
-	Command->TargetWorld = TargetWorld;
-	Command->RampParams.StartPoint = StartPoint;
-	Command->RampParams.EndPoint = EndPoint;
-	Command->RampParams.Width = (float)Properties->RampWidth;
-	Command->RampParams.StartHeight = (float)Properties->StartHeight;
-	Command->RampParams.EndHeight = (float)Properties->EndHeight;
-	Command->RampParams.RampMaterial = Properties->RampMaterial;
+	FScopedTransaction Transaction(LOCTEXT("SpawnStairTransaction", "绘制楼梯"));
 
-	// 执行命令并记录到历史
-	UWorldCreationCommandHistory::Get()->ExecuteCommand(Command);
+	FStairParameters Params;
+	Params.StartPoint = StartPoint;
+	Params.EndPoint = EndPoint;
+	Params.Width = static_cast<float>(Properties->StairWidth);
+	Params.TotalHeight = static_cast<float>(Properties->StairHeight);
+	Params.StepCount = Properties->StepCount;
+	Params.StairMaterial = Properties->StairMaterial;
+	Params.FloorLevel = ParentMode ? ParentMode->ActiveFloorLevel : 0;
 
-	// 记录生成的坡道
-	if (Command->SpawnedRamp.IsValid())
+	const FVector Center((StartPoint.X + EndPoint.X) * 0.5f, (StartPoint.Y + EndPoint.Y) * 0.5f, StartPoint.Z);
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.ObjectFlags = RF_Transactional;
+
+	AWorldCreationStairActor* NewStair = TargetWorld->SpawnActor<AWorldCreationStairActor>(Center, FRotator::ZeroRotator, SpawnParams);
+	if (NewStair)
 	{
-		Command->SpawnedRamp->SetActorLabel(FString::Printf(TEXT("Ramp_%d"), SpawnedRamps.Num()));
-		SpawnedRamps.Add(Command->SpawnedRamp.Get());
-		Properties->RampCount = SpawnedRamps.Num();
+		NewStair->Modify();
+		NewStair->SetStairParameters(Params);
+		NewStair->SetActorLabel(FString::Printf(TEXT("Stair_%d"), SpawnedStairs.Num()));
+		SpawnedStairs.Add(NewStair);
+		Properties->StairCount = SpawnedStairs.Num();
 
 		PersistentAnchors.AddUnique(StartPoint);
 		PersistentAnchors.AddUnique(EndPoint);
 	}
 }
 
-void UWorldCreationRampTool::StopDrawing()
+void UWorldCreationStairTool::StopDrawing()
 {
 	bIsDrawing = false;
 	StartPoint = FVector::ZeroVector;
 	EndPoint = FVector::ZeroVector;
 	Properties->CurrentLength = 0.0f;
 
-	if (SpawnedRamps.Num() > 0)
-		Properties->StatusText = FString::Printf(TEXT("已完成（共 %d 段坡道），点击继续绘制"), SpawnedRamps.Num());
+	if (SpawnedStairs.Num() > 0)
+		Properties->StatusText = FString::Printf(TEXT("已完成（共 %d 段楼梯），点击继续绘制"), SpawnedStairs.Num());
 	else
 		Properties->StatusText = TEXT("点击设置起点");
 }
 
-FInputRayHit UWorldCreationRampTool::FindRayHit(const FRay& WorldRay, FVector& HitPos)
+void UWorldCreationStairTool::CancelDrawing()
 {
+	if (bIsDrawing || bDragActive)
+	{
+		bDragActive = false;
+		StopDrawing();
+		Properties->StatusText = TEXT("已取消楼梯绘制");
+	}
+}
+
+FInputRayHit UWorldCreationStairTool::FindRayHit(const FRay& WorldRay, FVector& HitPos)
+{
+	const float WorkPlaneZ = ParentMode ? ParentMode->GetActiveWorkPlaneZ() : 0.0f;
+	const bool bLockWorkPlane = ParentMode ? ParentMode->bLockToWorkPlane : true;
+
+	if (bLockWorkPlane)
+	{
+		if (FMath::Abs(WorldRay.Direction.Z) > 0.001f)
+		{
+			const float T = (WorkPlaneZ - WorldRay.Origin.Z) / WorldRay.Direction.Z;
+			if (T > 0.0f)
+			{
+				HitPos = WorldRay.Origin + WorldRay.Direction * T;
+				return FInputRayHit(T);
+			}
+		}
+		return FInputRayHit();
+	}
+
 	FCollisionObjectQueryParams QueryParams(FCollisionObjectQueryParams::AllObjects);
 	FHitResult Result;
 	if (TargetWorld->LineTraceSingleByObjectType(Result, WorldRay.Origin, WorldRay.PointAt(999999), QueryParams))
@@ -343,10 +372,9 @@ FInputRayHit UWorldCreationRampTool::FindRayHit(const FRay& WorldRay, FVector& H
 		return FInputRayHit(Result.Distance);
 	}
 
-	float T = 0.0f;
 	if (FMath::Abs(WorldRay.Direction.Z) > 0.001f)
 	{
-		T = -WorldRay.Origin.Z / WorldRay.Direction.Z;
+		const float T = (WorkPlaneZ - WorldRay.Origin.Z) / WorldRay.Direction.Z;
 		if (T > 0.0f)
 		{
 			HitPos = WorldRay.Origin + WorldRay.Direction * T;
@@ -356,7 +384,7 @@ FInputRayHit UWorldCreationRampTool::FindRayHit(const FRay& WorldRay, FVector& H
 	return FInputRayHit();
 }
 
-FVector UWorldCreationRampTool::SnapEndPoint(const FVector& RawEnd) const
+FVector UWorldCreationStairTool::SnapEndPoint(const FVector& RawEnd) const
 {
 	FVector Dir2D = RawEnd - StartPoint;
 	float Dist = Dir2D.Size2D();
@@ -374,7 +402,8 @@ FVector UWorldCreationRampTool::SnapEndPoint(const FVector& RawEnd) const
 	{
 		float SnapStep = (float)Properties->SnapAngle;
 		float SnappedAng = FMath::RoundToFloat(AngleDeg / SnapStep) * SnapStep;
-		if (FMath::Abs(AngleDeg - SnappedAng) <= SnapStep * 0.5f) AngleDeg = SnappedAng;
+		if (FMath::Abs(AngleDeg - SnappedAng) <= SnapStep * 0.5f)
+			AngleDeg = SnappedAng;
 	}
 
 	float AngleRad = FMath::DegreesToRadians(AngleDeg);
@@ -389,7 +418,7 @@ FVector UWorldCreationRampTool::SnapEndPoint(const FVector& RawEnd) const
 	return StartPoint + FVector(FMath::Cos(AngleRad), FMath::Sin(AngleRad), 0.0f) * FinalDist;
 }
 
-FVector UWorldCreationRampTool::SnapToAnchor(const FVector& RawPos, bool& bOutSnapped) const
+FVector UWorldCreationStairTool::SnapToAnchor(const FVector& RawPos, bool& bOutSnapped) const
 {
 	bOutSnapped = false;
 	float BestDist = 50.0f;
@@ -402,7 +431,7 @@ FVector UWorldCreationRampTool::SnapToAnchor(const FVector& RawPos, bool& bOutSn
 	return Best;
 }
 
-void UWorldCreationRampTool::DrawAnchorCross(FPrimitiveDrawInterface* PDI, const FVector& Pos, FColor Col) const
+void UWorldCreationStairTool::DrawAnchorCross(FPrimitiveDrawInterface* PDI, const FVector& Pos, FColor Col) const
 {
 	const float S = 15.0f;
 	PDI->DrawLine(Pos + FVector( S,  S, 0), Pos + FVector(-S, -S, 0), Col, SDPG_Foreground, 2.0f, 0.0f, true);
@@ -412,8 +441,12 @@ void UWorldCreationRampTool::DrawAnchorCross(FPrimitiveDrawInterface* PDI, const
 	PDI->DrawPoint(Pos, Col, 6.0f, SDPG_Foreground);
 }
 
-void UWorldCreationRampTool::Render(IToolsContextRenderAPI* RenderAPI)
+void UWorldCreationStairTool::Render(IToolsContextRenderAPI* RenderAPI)
 {
+	if (ParentMode)
+	{
+		ParentMode->RenderWorkPlaneGrid(RenderAPI);
+	}
 	FPrimitiveDrawInterface* PDI = RenderAPI->GetPrimitiveDrawInterface();
 
 	if (Properties->bShowAnchors && PersistentAnchors.Num() > 0)
@@ -432,34 +465,36 @@ void UWorldCreationRampTool::Render(IToolsContextRenderAPI* RenderAPI)
 	if (Len < 1.0f) return;
 
 	FVector Dir = (EndPoint - StartPoint).GetSafeNormal2D();
-	FVector Right = FVector::CrossProduct(FVector::UpVector, Dir) * (Properties->RampWidth * 0.5f);
-	FColor RampColor(255, 200, 100);
+	FVector Right = FVector::CrossProduct(FVector::UpVector, Dir) * (Properties->StairWidth * 0.5f);
+	float H = (float)Properties->StairHeight;
+
+	FColor Blue(100, 200, 255);
 
 	// 绘制预览线框
 	FVector V0 = StartPoint - Right;
 	FVector V1 = StartPoint + Right;
 	FVector V2 = EndPoint + Right;
 	FVector V3 = EndPoint - Right;
-	float ZS = (float)Properties->StartHeight;
-	float ZE = (float)Properties->EndHeight;
+	FVector V4 = V0 + FVector(0, 0, H);
+	FVector V5 = V1 + FVector(0, 0, H);
+	FVector V6 = V2 + FVector(0, 0, H);
+	FVector V7 = V3 + FVector(0, 0, H);
 
-	FVector V4 = V0 + FVector(0, 0, ZS);
-	FVector V5 = V1 + FVector(0, 0, ZS);
-	FVector V6 = V2 + FVector(0, 0, ZE);
-	FVector V7 = V3 + FVector(0, 0, ZE);
-
-	PDI->DrawLine(V4, V5, RampColor, SDPG_Foreground, 2.0f, 0.0f, true);
-	PDI->DrawLine(V5, V6, RampColor, SDPG_Foreground, 2.0f, 0.0f, true);
-	PDI->DrawLine(V6, V7, RampColor, SDPG_Foreground, 2.0f, 0.0f, true);
-	PDI->DrawLine(V7, V4, RampColor, SDPG_Foreground, 2.0f, 0.0f, true);
-	PDI->DrawLine(V4, V5, RampColor, SDPG_Foreground, 2.0f, 0.0f, true);
-	PDI->DrawLine(V0, V4, RampColor, SDPG_Foreground, 1.0f, 0.0f, true);
-	PDI->DrawLine(V1, V5, RampColor, SDPG_Foreground, 1.0f, 0.0f, true);
-	PDI->DrawLine(V2, V6, RampColor, SDPG_Foreground, 1.0f, 0.0f, true);
-	PDI->DrawLine(V3, V7, RampColor, SDPG_Foreground, 1.0f, 0.0f, true);
+	PDI->DrawLine(V0, V1, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V1, V2, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V2, V3, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V3, V0, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V4, V5, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V5, V6, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V6, V7, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V7, V4, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V0, V4, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V1, V5, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V2, V6, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+	PDI->DrawLine(V3, V7, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
 }
 
-void UWorldCreationRampTool::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI)
+void UWorldCreationStairTool::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI)
 {
 	if (!bIsDrawing || !Canvas) return;
 
@@ -467,7 +502,7 @@ void UWorldCreationRampTool::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* Re
 	if (Len < 1.0f) return;
 
 	FString LenText = FString::Printf(TEXT("长度: %.0f cm"), Len);
-	FString HText = FString::Printf(TEXT("起始高度: %d / 终止高度: %d"), Properties->StartHeight, Properties->EndHeight);
+	FString HText = FString::Printf(TEXT("高度: %d cm，台阶数: %d"), Properties->StairHeight, Properties->StepCount);
 
 	UFont* Fnt = GEngine->GetSmallFont();
 	Canvas->DrawShadowedString(20.0f, 60.0f, *LenText, Fnt, FLinearColor::White);

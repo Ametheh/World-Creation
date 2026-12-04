@@ -1,9 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "WorldCreationRampActor.h"
+#include "WorldCreationMeshBuilder.h"
 #include "ProceduralMeshComponent.h"
 #include "Components/BoxComponent.h"
-#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/Material.h"
 #include "MaterialDomain.h"
 
@@ -11,7 +11,6 @@ AWorldCreationRampActor::AWorldCreationRampActor()
 {
 	PrimaryActorTick.bCanEverTick = false;
 
-	// BoxComponent 仅用于编辑器选择射线（Visibility通道），不阻挡角色移动
 	CollisionBox = CreateDefaultSubobject<UBoxComponent>(TEXT("CollisionBox"));
 	RootComponent = CollisionBox;
 	CollisionBox->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
@@ -20,237 +19,268 @@ AWorldCreationRampActor::AWorldCreationRampActor()
 	CollisionBox->SetBoxExtent(FVector(50.0f));
 	CollisionBox->SetVisibility(false);
 
-	// ProceduralMesh 负责渲染 + 精确物理碰撞
 	RampMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("RampMesh"));
 	RampMesh->SetupAttachment(CollisionBox);
 	RampMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	RampMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
 	RampMesh->SetCollisionObjectType(ECC_WorldStatic);
-	RampMesh->bUseComplexAsSimpleCollision = true;
+	RampMesh->bUseComplexAsSimpleCollision = false;
+}
+
+void AWorldCreationRampActor::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	RebuildMesh();
+}
+
+void AWorldCreationRampActor::PostLoad()
+{
+	Super::PostLoad();
+	RebuildMesh();
+}
+
+void AWorldCreationRampActor::SetCreateCollision(bool bCreate)
+{
+	bCreatePhysicsCollision = bCreate;
+	if (RampMesh)
+	{
+		RampMesh->SetCollisionEnabled(bCreate ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+	}
+	if (CollisionBox)
+	{
+		CollisionBox->SetCollisionEnabled(bCreate ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+	}
+}
+
+void AWorldCreationRampActor::UpdateActorTransformFromParams()
+{
+	const FVector& S = RampParams.StartPoint;
+	const FVector& E = RampParams.EndPoint;
+	FVector Dir2D = E - S;
+	Dir2D.Z = 0.0f;
+	const float RunLength = Dir2D.Size();
+
+	const FVector Center((S.X + E.X) * 0.5f, (S.Y + E.Y) * 0.5f, S.Z);
+	SetActorLocation(Center);
+	if (RunLength > 0.1f)
+	{
+		SetActorRotation(FRotationMatrix::MakeFromX(Dir2D / RunLength).Rotator());
+	}
 }
 
 void AWorldCreationRampActor::SetRampParameters(const FRampParameters& InParams)
 {
 	RampParams = InParams;
+	RampParams.Width = FMath::Max(RampParams.Width, 1.0f);
+
+	UpdateActorTransformFromParams();
 	RebuildMesh();
+}
+
+void AWorldCreationRampActor::SyncParametersFromActorTransform()
+{
+	FVector OldDir = RampParams.EndPoint - RampParams.StartPoint;
+	OldDir.Z = 0.0f;
+	const float HalfRun = OldDir.Size() * 0.5f;
+	if (HalfRun < 0.5f)
+	{
+		return;
+	}
+
+	const FVector ActorLoc = GetActorLocation();
+	FVector Forward = GetActorForwardVector();
+	Forward.Z = 0.0f;
+	if (!Forward.Normalize())
+	{
+		Forward = OldDir.GetSafeNormal2D();
+	}
+
+	const FVector NewStart = ActorLoc - Forward * HalfRun;
+	const FVector NewEnd = ActorLoc + Forward * HalfRun;
+
+	if (!NewStart.Equals(RampParams.StartPoint, 0.01f) || !NewEnd.Equals(RampParams.EndPoint, 0.01f))
+	{
+		RampParams.StartPoint = NewStart;
+		RampParams.EndPoint = NewEnd;
+		RebuildMesh();
+	}
 }
 
 void AWorldCreationRampActor::RebuildMesh()
 {
-	RampMesh->ClearAllMeshSections();
-
-	FVector ActorLoc = GetActorLocation();
-
-	// 转换为局部坐标
-	FVector LS = RampParams.StartPoint - ActorLoc;
-	FVector LE = RampParams.EndPoint - ActorLoc;
-
-	FVector Dir = LE - LS;
-	Dir.Z = 0.0f;
-	float RunLength = Dir.Size();
-	if (RunLength < 1.0f) return;
-	Dir /= RunLength;
-
-	FVector Right = FVector::CrossProduct(FVector::UpVector, Dir);
-	float Hw = RampParams.Width * 0.5f;
-
-	float ZS = RampParams.StartHeight;
-	float ZE = RampParams.EndHeight;
-
-	FVector SL = LS - Right * Hw;
-	FVector SR = LS + Right * Hw;
-	FVector EL = LS + Dir * RunLength - Right * Hw;
-	FVector ER = LS + Dir * RunLength + Right * Hw;
-
-	TArray<FVector> Verts;
-	TArray<int32> Tris;
-	TArray<FVector> Normals;
-	TArray<FVector2D> UVs;
-	TArray<FColor> Colors;
-	TArray<FProcMeshTangent> Tangents;
-
-	auto AddTri = [&](const FVector& A, const FVector& B, const FVector& C,
-		const FVector& Normal, const FVector2D& UVBase)
+	if (!RampMesh)
 	{
-		int32 Base = Verts.Num();
-		Verts.Add(A); Verts.Add(B); Verts.Add(C);
-		Tris.Add(Base); Tris.Add(Base+1); Tris.Add(Base+2);
-		Tris.Add(Base); Tris.Add(Base+2); Tris.Add(Base+1); // 背面
-		for (int32 i = 0; i < 3; i++)
-		{
-			Normals.Add(Normal);
-			Colors.Add(FColor::White);
-			Tangents.Add(FProcMeshTangent(FVector::ForwardVector, false));
-		}
-		UVs.Add(UVBase + FVector2D(0, 0));
-		UVs.Add(UVBase + FVector2D(1, 0));
-		UVs.Add(UVBase + FVector2D(0, 1));
-	};
-
-	auto AddQuad = [&](const FVector& A, const FVector& B, const FVector& C, const FVector& D,
-		const FVector& Normal, const FVector2D& UVBase)
-	{
-		int32 Base = Verts.Num();
-		Verts.Add(A); Verts.Add(B); Verts.Add(C); Verts.Add(D);
-		// 正面：ABC 和 ACD
-		Tris.Add(Base);   Tris.Add(Base+1); Tris.Add(Base+2);
-		Tris.Add(Base);   Tris.Add(Base+2); Tris.Add(Base+3);
-		// 背面：ADC 和 ACB
-		Tris.Add(Base);   Tris.Add(Base+3); Tris.Add(Base+2);
-		Tris.Add(Base);   Tris.Add(Base+2); Tris.Add(Base+1);
-		for (int32 i = 0; i < 4; i++)
-		{
-			Normals.Add(Normal);
-			Colors.Add(FColor::White);
-			Tangents.Add(FProcMeshTangent(FVector::ForwardVector, false));
-		}
-		float U0 = UVBase.X, V0 = UVBase.Y;
-		UVs.Add(FVector2D(U0, V0));
-		UVs.Add(FVector2D(U0 + 1.0f, V0));
-		UVs.Add(FVector2D(U0 + 1.0f, V0 + 1.0f));
-		UVs.Add(FVector2D(U0, V0 + 1.0f));
-	};
-
-	float ZLow = FMath::Min(ZS, ZE);
-
-	// Top (sloped) - 法线朝上
-	FVector SlopeDir = (FVector(EL.X, EL.Y, ZE) - FVector(SL.X, SL.Y, ZS)).GetSafeNormal();
-	FVector TopNormal = FVector::CrossProduct(SlopeDir, Right).GetSafeNormal();
-	if (TopNormal.Z < 0.0f) TopNormal = -TopNormal; // 确保朝上
-	AddQuad(
-		FVector(SL.X, SL.Y, ZS),
-		FVector(SR.X, SR.Y, ZS),
-		FVector(ER.X, ER.Y, ZE),
-		FVector(EL.X, EL.Y, ZE),
-		TopNormal,
-		FVector2D(0.0f, 0.0f)
-	);
-
-	// Bottom
-	AddQuad(
-		FVector(SL.X, SL.Y, ZLow),
-		FVector(EL.X, EL.Y, ZLow),
-		FVector(ER.X, ER.Y, ZLow),
-		FVector(SR.X, SR.Y, ZLow),
-		FVector::DownVector,
-		FVector2D(0.0f, 0.0f)
-	);
-
-	// Left side
-	AddQuad(
-		FVector(SL.X, SL.Y, ZLow),
-		FVector(EL.X, EL.Y, ZLow),
-		FVector(EL.X, EL.Y, ZE),
-		FVector(SL.X, SL.Y, ZS),
-		-Right,
-		FVector2D(0.0f, 0.0f)
-	);
-
-	// Right side
-	AddQuad(
-		FVector(SR.X, SR.Y, ZS),
-		FVector(ER.X, ER.Y, ZE),
-		FVector(ER.X, ER.Y, ZLow),
-		FVector(SR.X, SR.Y, ZLow),
-		Right,
-		FVector2D(0.0f, 0.0f)
-	);
-
-	// Front face (at end)
-	AddQuad(
-		FVector(EL.X, EL.Y, ZLow),
-		FVector(ER.X, ER.Y, ZLow),
-		FVector(ER.X, ER.Y, ZE),
-		FVector(EL.X, EL.Y, ZE),
-		Dir,
-		FVector2D(0.0f, 0.0f)
-	);
-
-	// Back face (at start)
-	AddQuad(
-		FVector(SL.X, SL.Y, ZS),
-		FVector(SR.X, SR.Y, ZS),
-		FVector(SR.X, SR.Y, ZLow),
-		FVector(SL.X, SL.Y, ZLow),
-		-Dir,
-		FVector2D(0.0f, 0.0f)
-	);
-
-	RampMesh->CreateMeshSection(0, Verts, Tris, Normals, UVs, Colors, Tangents, bCreatePhysicsCollision);
-
-	// 强制使用双面材质
-	UMaterialInterface* MatToUse = RampParams.RampMaterial;
-	if (!MatToUse)
-		MatToUse = UMaterial::GetDefaultMaterial(EMaterialDomain::MD_Surface);
-
-	UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(MatToUse, this);
-	if (MID)
-	{
-		MID->BasePropertyOverrides.bOverride_TwoSided = true;
-		MID->BasePropertyOverrides.TwoSided = true;
-		RampMesh->SetMaterial(0, MID);
+		return;
 	}
 
-	// 更新碰撞盒以匹配网格范围
-	UpdateCollisionBox();
+	FVector Dir2D = RampParams.EndPoint - RampParams.StartPoint;
+	Dir2D.Z = 0.0f;
+	const float RunLength = Dir2D.Size();
+	if (RunLength < 1.0f)
+	{
+		RampMesh->ClearAllMeshSections();
+		RampMesh->ClearCollisionConvexMeshes();
+		return;
+	}
+
+	const float HalfRun = RunLength * 0.5f;
+	const float Width = FMath::Max(RampParams.Width, 1.0f);
+	const float HalfW = Width * 0.5f;
+	const float ZS = RampParams.StartHeight;
+	const float ZE = RampParams.EndHeight;
+	float ZBot = FMath::Min(ZS, ZE);
+	if (FMath::IsNearlyEqual(ZS, ZE, 0.1f))
+	{
+		ZBot = ZS - 10.0f; // 防止起止高度相同时退化为零厚度薄片
+	}
+
+	const float UVScale = FWorldCreationMeshBuilder::DefaultUVScale;
+	const float SlopeLen = FVector2D(RunLength, ZE - ZS).Size();
+
+	FWorldCreationMeshBuilder Builder;
+
+	// 1. 顶面（斜面，按实际斜长计算 UV 防止拉伸）
+	const FVector SlopeDir = FVector(RunLength, 0.0f, ZE - ZS).GetSafeNormal();
+	FVector TopNormal = FVector::CrossProduct(FVector(0, 1, 0), SlopeDir).GetSafeNormal();
+	if (TopNormal.Z < 0.0f)
+	{
+		TopNormal = -TopNormal;
+	}
+	Builder.AddQuad(
+		FVector(-HalfRun, -HalfW, ZS), FVector(-HalfRun, HalfW, ZS),
+		FVector( HalfRun,  HalfW, ZE), FVector( HalfRun, -HalfW, ZE),
+		TopNormal,
+		FVector2D(0.0f, 0.0f),
+		FVector2D(0.0f, Width * UVScale),
+		FVector2D(SlopeLen * UVScale, Width * UVScale),
+		FVector2D(SlopeLen * UVScale, 0.0f));
+
+	// 2. 底面（Z = ZBot，法线 -Z）
+	Builder.AddQuad(
+		FVector(-HalfRun, -HalfW, ZBot), FVector(HalfRun, -HalfW, ZBot),
+		FVector( HalfRun,  HalfW, ZBot), FVector(-HalfRun, HalfW, ZBot),
+		FVector::DownVector,
+		FVector2D(0.0f, 0.0f),
+		FVector2D(RunLength * UVScale, 0.0f),
+		FVector2D(RunLength * UVScale, Width * UVScale),
+		FVector2D(0.0f, Width * UVScale));
+
+	// 3. 左侧面（Y = -HalfW，法线 -Y）
+	Builder.AddQuad(
+		FVector(-HalfRun, -HalfW, ZBot), FVector(HalfRun, -HalfW, ZBot),
+		FVector( HalfRun, -HalfW, ZE),   FVector(-HalfRun, -HalfW, ZS),
+		FVector(0, -1, 0),
+		FVector2D(0.0f, ZBot * UVScale),
+		FVector2D(RunLength * UVScale, ZBot * UVScale),
+		FVector2D(RunLength * UVScale, ZE * UVScale),
+		FVector2D(0.0f, ZS * UVScale));
+
+	// 4. 右侧面（Y = +HalfW，法线 +Y）
+	Builder.AddQuad(
+		FVector(-HalfRun, HalfW, ZBot), FVector(HalfRun, HalfW, ZBot),
+		FVector( HalfRun, HalfW, ZE),   FVector(-HalfRun, HalfW, ZS),
+		FVector(0, 1, 0),
+		FVector2D(0.0f, ZBot * UVScale),
+		FVector2D(RunLength * UVScale, ZBot * UVScale),
+		FVector2D(RunLength * UVScale, ZE * UVScale),
+		FVector2D(0.0f, ZS * UVScale));
+
+	// 5. 终点立面（X = +HalfRun，法线 +X，跳过零高度退化面）
+	if (ZE - ZBot > 0.1f)
+	{
+		Builder.AddQuad(
+			FVector(HalfRun, -HalfW, ZBot), FVector(HalfRun, HalfW, ZBot),
+			FVector(HalfRun,  HalfW, ZE),   FVector(HalfRun, -HalfW, ZE),
+			FVector(1, 0, 0),
+			FVector2D(0.0f, ZBot * UVScale),
+			FVector2D(Width * UVScale, ZBot * UVScale),
+			FVector2D(Width * UVScale, ZE * UVScale),
+			FVector2D(0.0f, ZE * UVScale));
+	}
+
+	// 6. 起点立面（X = -HalfRun，法线 -X，跳过零高度退化面）
+	if (ZS - ZBot > 0.1f)
+	{
+		Builder.AddQuad(
+			FVector(-HalfRun, -HalfW, ZBot), FVector(-HalfRun, HalfW, ZBot),
+			FVector(-HalfRun,  HalfW, ZS),   FVector(-HalfRun, -HalfW, ZS),
+			FVector(-1, 0, 0),
+			FVector2D(0.0f, ZBot * UVScale),
+			FVector2D(Width * UVScale, ZBot * UVScale),
+			FVector2D(Width * UVScale, ZS * UVScale),
+			FVector2D(0.0f, ZS * UVScale));
+	}
+
+	Builder.ApplyToComponent(RampMesh, bCreatePhysicsCollision);
+
+	// 精确凸包碰撞
+	RampMesh->ClearCollisionConvexMeshes();
+	if (bCreatePhysicsCollision)
+	{
+		RampMesh->bUseComplexAsSimpleCollision = false;
+		TArray<FVector> Hull;
+		Hull.Reserve(8);
+		Hull.Add(FVector(-HalfRun, -HalfW, ZBot));
+		Hull.Add(FVector(-HalfRun,  HalfW, ZBot));
+		Hull.Add(FVector( HalfRun, -HalfW, ZBot));
+		Hull.Add(FVector( HalfRun,  HalfW, ZBot));
+		if (ZS - ZBot > 0.1f)
+		{
+			Hull.Add(FVector(-HalfRun, -HalfW, ZS));
+			Hull.Add(FVector(-HalfRun,  HalfW, ZS));
+		}
+		if (ZE - ZBot > 0.1f)
+		{
+			Hull.Add(FVector(HalfRun, -HalfW, ZE));
+			Hull.Add(FVector(HalfRun,  HalfW, ZE));
+		}
+		RampMesh->AddCollisionConvexMesh(Hull);
+		RampMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		RampMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
+	}
+	else
+	{
+		RampMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+
+	UMaterialInterface* MatToUse = RampParams.RampMaterial.Get();
+	if (!MatToUse)
+	{
+		MatToUse = UMaterial::GetDefaultMaterial(EMaterialDomain::MD_Surface);
+	}
+	RampMesh->SetMaterial(0, MatToUse);
+
+	const float ZExtent = FMath::Max(FMath::Abs(ZS), FMath::Abs(ZE)) + 10.0f;
+	UpdateCollisionBox(HalfRun, HalfW, ZExtent);
 }
 
-void AWorldCreationRampActor::UpdateCollisionBox()
+void AWorldCreationRampActor::UpdateCollisionBox(float HalfRun, float HalfW, float ZExtent)
 {
-	if (!CollisionBox || !RampMesh) return;
-
-	// 计算坡道的实际边界框
-	FVector ActorLoc = GetActorLocation();
-	FVector LS = RampParams.StartPoint - ActorLoc;
-	FVector LE = RampParams.EndPoint - ActorLoc;
-
-	FVector Dir = LE - LS;
-	Dir.Z = 0.0f;
-	float RunLength = Dir.Size();
-	if (RunLength < 1.0f) return;
-	Dir /= RunLength;
-
-	FVector Right = FVector::CrossProduct(FVector::UpVector, Dir);
-	float Hw = RampParams.Width * 0.5f;
-
-	float ZS = RampParams.StartHeight;
-	float ZE = RampParams.EndHeight;
-	float ZLow = FMath::Min(ZS, ZE);
-	float ZHigh = FMath::Max(ZS, ZE);
-
-	// 计算边界框的最小和最大点
-	FVector MinPoint = LS - Right * Hw;
-	MinPoint.Z = ZLow;
-	FVector MaxPoint = LS + Dir * RunLength + Right * Hw;
-	MaxPoint.Z = ZHigh;
-
-	// 计算范围（半尺寸）
-	FVector Extent = (MaxPoint - MinPoint) * 0.5f;
-
-	// 只设置 BoxComponent 的大小，不移动位置（BoxComponent 是 Root，移动会导致 Actor 飘移）
-	CollisionBox->SetBoxExtent(Extent);
+	if (!CollisionBox)
+	{
+		return;
+	}
+	CollisionBox->SetBoxExtent(FVector(HalfRun, HalfW, FMath::Max(ZExtent, 10.0f)));
 }
 
-void AWorldCreationRampActor::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
+#if WITH_EDITOR
+void AWorldCreationRampActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
+	UpdateActorTransformFromParams();
 	RebuildMesh();
 }
 
 void AWorldCreationRampActor::PostEditMove(bool bFinished)
 {
 	Super::PostEditMove(bFinished);
-
-	// 当使用 Transform Gizmo 移动 Actor 时，更新 StartPoint 和 EndPoint
-	FVector NewActorLoc = GetActorLocation();
-	FVector OldCenter = (RampParams.StartPoint + RampParams.EndPoint) * 0.5f;
-	FVector Delta = NewActorLoc - OldCenter;
-
-	// 只有当位置真正改变时才更新
-	if (!Delta.IsNearlyZero())
-	{
-		RampParams.StartPoint += Delta;
-		RampParams.EndPoint += Delta;
-		RebuildMesh();
-	}
+	SyncParametersFromActorTransform();
 }
+
+void AWorldCreationRampActor::PostEditUndo()
+{
+	Super::PostEditUndo();
+	UpdateActorTransformFromParams();
+	RebuildMesh();
+}
+#endif

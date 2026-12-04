@@ -6,6 +6,8 @@
 #include "GameFramework/Actor.h"
 #include "WorldCreationFloorActor.generated.h"
 
+class UProceduralMeshComponent;
+
 /**
  * 楼板参数结构体
  */
@@ -15,20 +17,24 @@ struct FFloorParameters
 	GENERATED_BODY()
 
 	/** 楼板厚度 (cm) */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板", meta = (DisplayName = "楼板厚度"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板", meta = (DisplayName = "楼板厚度", ClampMin = "1.0"))
 	float Thickness = 20.0f;
 
-	/** 楼板高度 (Z坐标) */
+	/** 楼板高度 (顶面 Z 坐标) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板", meta = (DisplayName = "楼板高度"))
 	float Height = 0.0f;
 
 	/** 楼板材质 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板", meta = (DisplayName = "楼板材质"))
-	UMaterialInterface* FloorMaterial = nullptr;
+	TObjectPtr<UMaterialInterface> FloorMaterial = nullptr;
+
+	/** 所属楼层（0 = 1F, 1 = 2F, -1 = B1） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼层", meta = (DisplayName = "所属楼层"))
+	int32 FloorLevel = 0;
 };
 
 /**
- * 楼板Actor - 支持多边形楼板
+ * 楼板 Actor - 支持任意简单多边形（含凹多边形）程序化楼板
  */
 UCLASS(BlueprintType)
 class WORLDCREATION_API AWorldCreationFloorActor : public AActor
@@ -46,11 +52,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	const FFloorParameters& GetFloorParameters() const { return FloorParams; }
 
-	/** 设置顶点 */
+	/** 设置是否生成物理碰撞（预览 Actor 可关闭） */
+	void SetCreateCollision(bool bCreate);
+
+	/** 设置顶点（世界坐标） */
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	void SetVertices(const TArray<FVector>& InVertices);
 
-	/** 获取顶点 */
+	/** 获取顶点（世界坐标） */
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	const TArray<FVector>& GetVertices() const { return Vertices; }
 
@@ -62,32 +71,54 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	void UpdateVertex(int32 Index, const FVector& NewVertex);
 
-	/** 重建网格 */
+	/** 重建网格与碰撞 */
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	void RebuildMesh();
 
-	/** 获取楼板中心点 */
+	/** 从当前 Actor Transform 反向同步世界顶点与高度 */
+	void SyncParametersFromActorTransform();
+
+	/** 获取楼板中心点（世界坐标） */
 	FVector GetFloorCenter() const;
 
 	/** 获取顶点数量 */
 	int32 GetVertexCount() const { return Vertices.Num(); }
 
+	/** 获取程序化网格组件（供烘焙器等读取） */
+	UProceduralMeshComponent* GetProceduralMeshComponent() const { return FloorMesh; }
+
+	int32 GetFloorLevel() const { return FloorParams.FloorLevel; }
+	void SetFloorLevel(int32 InLevel) { FloorParams.FloorLevel = InLevel; }
+
+	virtual void OnConstruction(const FTransform& Transform) override;
+	virtual void PostLoad() override;
+
+#if WITH_EDITOR
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void PostEditMove(bool bFinished) override;
+	virtual void PostEditUndo() override;
+#endif
+
 protected:
-	virtual void PostInitializeComponents() override;
+	/** 使用 Ear Clipping 创建三角形索引 */
+	TArray<int32> Triangulate(bool& bOutIsCCW) const;
 
-	/** 创建三角形索引（扇形三角化） */
-	TArray<int32> Triangulate() const;
-
-	/** 检查多边形是否有效（至少3个点，不共线） */
+	/** 检查多边形是否有效（至少3个点） */
 	bool IsPolygonValid() const;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板", meta = (DisplayName = "楼板参数"))
 	FFloorParameters FloorParams;
 
-	/** 楼板顶点（顺时针或逆时针，XZ平面） */
-	UPROPERTY(EditAnywhere, Category = "楼板", meta = (DisplayName = "顶点列表"))
+	/** 楼板顶点（世界坐标，顺时针或逆时针） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板", meta = (DisplayName = "顶点列表"))
 	TArray<FVector> Vertices;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "楼板", meta = (DisplayName = "楼板网格"))
-	class UProceduralMeshComponent* FloorMesh;
+	TObjectPtr<UProceduralMeshComponent> FloorMesh;
+
+	UPROPERTY(Transient)
+	FTransform LastSyncedTransform = FTransform::Identity;
+
+	bool bHasSyncedTransform = false;
+	bool bCreatePhysicsCollision = true;
 };

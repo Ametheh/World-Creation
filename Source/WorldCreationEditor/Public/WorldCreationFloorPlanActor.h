@@ -10,7 +10,7 @@
  * 参考图Actor - 在视口中显示导入的平面图作为参照
  */
 UCLASS(Transient, NotPlaceable)
-class WORLDCREATION_API AWorldCreationFloorPlanActor : public AActor
+class WORLDCREATIONEDITOR_API AWorldCreationFloorPlanActor : public AActor
 {
 	GENERATED_BODY()
 

@@ -13,8 +13,6 @@
 UWorldCreationReferenceToolProperties::UWorldCreationReferenceToolProperties()
 {
 	bShowReferenceImage = false;
-	bLoadReferenceImage = false;
-	bClearReferenceImage = false;
 	ReferenceImageScale = 500;
 	ReferenceImageOpacity = 100;
 	ReferenceImageOffsetX = 0;
@@ -87,18 +85,7 @@ void UWorldCreationReferenceTool::OnPropertyModified(UObject* PropertySet, FProp
 
 	FName PropName = Property->GetFName();
 
-	if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationReferenceToolProperties, bLoadReferenceImage))
-	{
-		Properties->bLoadReferenceImage = false;
-		if (Properties->bShowReferenceImage)
-			LoadReferenceImage();
-	}
-	else if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationReferenceToolProperties, bClearReferenceImage))
-	{
-		Properties->bClearReferenceImage = false;
-		ClearReferenceImage();
-	}
-	else if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationReferenceToolProperties, bShowReferenceImage))
+	if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationReferenceToolProperties, bShowReferenceImage))
 	{
 		if (Properties->bShowReferenceImage)
 		{
@@ -170,6 +157,7 @@ void UWorldCreationReferenceTool::LoadReferenceImageFromPath(const FString& File
 
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.bAllowDuringConstructionScript = true;
+	SpawnParams.ObjectFlags = RF_Transient;
 	ReferenceImageActor = TargetWorld->SpawnActor<AWorldCreationFloorPlanActor>(
 		AWorldCreationFloorPlanActor::StaticClass(), FTransform::Identity, SpawnParams);
 

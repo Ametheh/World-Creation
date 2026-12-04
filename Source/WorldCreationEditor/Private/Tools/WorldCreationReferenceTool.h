@@ -13,7 +13,7 @@ class UWorldCreationEditorMode;
  * 参考图工具属性集
  */
 UCLASS(Transient)
-class WORLDCREATION_API UWorldCreationReferenceToolProperties : public UInteractiveToolPropertySet
+class WORLDCREATIONEDITOR_API UWorldCreationReferenceToolProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 
@@ -22,12 +22,6 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "参考图", meta = (DisplayName = "显示参考图"))
 	bool bShowReferenceImage = false;
-
-	UPROPERTY(EditAnywhere, Category = "参考图", meta = (DisplayName = "加载参考图", EditCondition = "bShowReferenceImage"))
-	bool bLoadReferenceImage = false;
-
-	UPROPERTY(EditAnywhere, Category = "参考图", meta = (DisplayName = "清除参考图", EditCondition = "bShowReferenceImage"))
-	bool bClearReferenceImage = false;
 
 	UPROPERTY(EditAnywhere, Category = "参考图", meta = (DisplayName = "参考图尺寸", EditCondition = "bShowReferenceImage", UIMin = "10", UIMax = "10000"))
 	int32 ReferenceImageScale = 500;
@@ -49,7 +43,7 @@ public:
  * 参考图工具构建器
  */
 UCLASS()
-class WORLDCREATION_API UWorldCreationReferenceToolBuilder : public UInteractiveToolBuilder
+class WORLDCREATIONEDITOR_API UWorldCreationReferenceToolBuilder : public UInteractiveToolBuilder
 {
 	GENERATED_BODY()
 
@@ -65,7 +59,7 @@ public:
  * 参考图管理工具 - 提供导入平面图作为参照的UI控制
  */
 UCLASS()
-class WORLDCREATION_API UWorldCreationReferenceTool : public USingleClickTool
+class WORLDCREATIONEDITOR_API UWorldCreationReferenceTool : public USingleClickTool
 {
 	GENERATED_BODY()
 
