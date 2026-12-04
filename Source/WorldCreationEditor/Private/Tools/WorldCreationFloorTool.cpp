@@ -2,6 +2,7 @@
 
 #include "WorldCreationFloorTool.h"
 #include "WorldCreationEditorMode.h"
+#include "WorldCreationArchitectureSolver.h"
 #include "WorldCreationWallActor.h"
 #include "InteractiveToolManager.h"
 #include "BaseBehaviors/ClickDragBehavior.h"
@@ -11,6 +12,7 @@
 #include "Engine/Canvas.h"
 #include "CanvasItem.h"
 #include "CollisionQueryParams.h"
+#include "EngineUtils.h"
 #include "ScopedTransaction.h"
 
 #define LOCTEXT_NAMESPACE "WorldCreationFloorTool"
@@ -26,6 +28,7 @@ UWorldCreationFloorToolProperties::UWorldCreationFloorToolProperties()
 	GridSize = 10;
 	bSnapToWallTops = true;
 	SnapAnchorThreshold = 30;
+	bCutHoleMode = false;
 	VertexCount = 0;
 	StatusText = TEXT("点击放置第一个顶点（Enter 闭合 / Backspace 回退 / Esc 取消）");
 }
@@ -288,6 +291,17 @@ void UWorldCreationFloorTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
 
 void UWorldCreationFloorTool::UpdatePreview()
 {
+	// 开洞模式下仅显示品红色线框，不生成实体楼板预览
+	if (Properties && Properties->bCutHoleMode)
+	{
+		if (PreviewFloorActor)
+		{
+			PreviewFloorActor->Destroy();
+			PreviewFloorActor = nullptr;
+		}
+		return;
+	}
+
 	if (CurrentVertices.Num() < 2)
 	{
 		if (PreviewFloorActor)
@@ -345,7 +359,52 @@ bool UWorldCreationFloorTool::IsNearFirstVertex(const FVector& TestPoint) const
 void UWorldCreationFloorTool::ClosePolygon()
 {
 	if (CurrentVertices.Num() < 3) return;
-	SpawnFloorActor();
+
+	if (Properties && Properties->bCutHoleMode)
+	{
+		// 查找包含当前绘制洞口质心的目标楼板并挖洞
+		FVector HoleCenter = FVector::ZeroVector;
+		for (const FVector& V : CurrentVertices) HoleCenter += V;
+		HoleCenter /= static_cast<float>(CurrentVertices.Num());
+
+		AWorldCreationFloorActor* TargetFloor = nullptr;
+		float BestZDiff = BIG_NUMBER;
+		const float DesiredZ = static_cast<float>(Properties->FloorHeight);
+
+		if (TargetWorld)
+		{
+			for (TActorIterator<AWorldCreationFloorActor> It(TargetWorld); It; ++It)
+			{
+				AWorldCreationFloorActor* Candidate = *It;
+				if (!Candidate || !IsValid(Candidate) || Candidate->HasAnyFlags(RF_Transient) || Candidate->IsTemporarilyHiddenInEditor()) continue;
+				if (Candidate->ContainsPoint2D(FVector2D(HoleCenter.X, HoleCenter.Y)))
+				{
+					const float ZDiff = FMath::Abs(Candidate->GetFloorParameters().Height - DesiredZ);
+					if (ZDiff < BestZDiff)
+					{
+						BestZDiff = ZDiff;
+						TargetFloor = Candidate;
+					}
+				}
+			}
+		}
+
+		if (TargetFloor)
+		{
+			FScopedTransaction Transaction(LOCTEXT("CutFloorHoleTx", "在楼板中挖出多边形洞口"));
+			TargetFloor->Modify();
+			TargetFloor->AddHole(CurrentVertices);
+			Properties->StatusText = FString::Printf(TEXT("已在楼板 %s 中成功开洞（共 %d 个洞口）"), *TargetFloor->GetActorLabel(), TargetFloor->GetHoles().Num());
+		}
+		else
+		{
+			Properties->StatusText = TEXT("未找到该区域下方的楼板，无法开洞");
+		}
+	}
+	else
+	{
+		SpawnFloorActor();
+	}
 
 	CurrentVertices.Empty();
 	bIsDrawing = false;
@@ -354,7 +413,14 @@ void UWorldCreationFloorTool::ClosePolygon()
 		PreviewFloorActor->Destroy();
 		PreviewFloorActor = nullptr;
 	}
-	UpdateStatusText();
+	if (!Properties || !Properties->bCutHoleMode)
+	{
+		UpdateStatusText();
+	}
+	else
+	{
+		Properties->VertexCount = 0;
+	}
 }
 
 void UWorldCreationFloorTool::SpawnFloorActor()
@@ -450,6 +516,40 @@ void UWorldCreationFloorTool::CancelDrawing()
 	UpdateStatusText();
 }
 
+void UWorldCreationFloorTool::ToggleCutHoleMode()
+{
+	if (!Properties) return;
+	Properties->bCutHoleMode = !Properties->bCutHoleMode;
+	CancelDrawing();
+	Properties->StatusText = Properties->bCutHoleMode
+		? TEXT("楼板开洞模式：在目标楼板区域依次点击定义洞口顶点，按 Enter 挖洞")
+		: TEXT("楼板绘制模式：点击放置顶点，按 Enter 闭合生成楼板");
+}
+
+void UWorldCreationFloorTool::GenerateSlabsFromClosedWalls(bool bIsCeiling)
+{
+	if (!TargetWorld) return;
+
+	const int32 FloorLvl = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+	const float WorkZ = ParentMode ? ParentMode->GetActiveWorkPlaneZ() : 0.0f;
+	const float Thickness = Properties ? static_cast<float>(Properties->FloorThickness) : 20.0f;
+	UMaterialInterface* Mat = Properties ? Properties->FloorMaterial : nullptr;
+
+	FString StatusMsg;
+	FWorldCreationArchitectureSolver::GenerateSlabsFromClosedWalls(
+		TargetWorld, FloorLvl, WorkZ, Thickness, Mat, bIsCeiling, nullptr, &StatusMsg);
+
+	if (Properties && !StatusMsg.IsEmpty())
+	{
+		Properties->StatusText = StatusMsg;
+	}
+}
+
+bool UWorldCreationFloorTool::IsCutHoleMode() const
+{
+	return Properties && Properties->bCutHoleMode;
+}
+
 void UWorldCreationFloorTool::OnPropertyModified(UObject* PropertySet, FProperty* Property)
 {
 	// 将参数保存到持久化
@@ -493,9 +593,10 @@ void UWorldCreationFloorTool::Render(IToolsContextRenderAPI* RenderAPI)
 		PDI->DrawPoint(HighlightedAnchor, FColor::Magenta, 15.0f, SDPG_Foreground);
 	}
 
-	// 绘制已放置的顶点连线
+	// 绘制已放置的顶点连线（开洞模式用醒目品红色区分）
+	const FColor EdgeColor = (Properties && Properties->bCutHoleMode) ? FColor::Magenta : FColor::Yellow;
 	for (int32 i = 0; i < CurrentVertices.Num() - 1; i++)
-		DrawLine(PDI, CurrentVertices[i], CurrentVertices[i + 1], FColor::Yellow);
+		DrawLine(PDI, CurrentVertices[i], CurrentVertices[i + 1], EdgeColor);
 
 	// 鼠标到最后顶点的预览线
 	if (bHasHoverPoint && CurrentVertices.Num() > 0)

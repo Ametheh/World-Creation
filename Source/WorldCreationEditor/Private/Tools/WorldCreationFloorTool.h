@@ -41,6 +41,9 @@ public:
 	UPROPERTY(EditAnywhere, Category = "吸附", meta = (DisplayName = "锚点吸附阈值", UIMin = "5", UIMax = "100"))
 	int32 SnapAnchorThreshold = 30;
 
+	UPROPERTY(EditAnywhere, Category = "开洞", meta = (DisplayName = "楼板开洞模式（绘制洞口/楼梯井）"))
+	bool bCutHoleMode = false;
+
 	UPROPERTY(VisibleAnywhere, Category = "信息", meta = (DisplayName = "顶点数"))
 	int32 VertexCount = 0;
 
@@ -94,6 +97,9 @@ public:
 	void TriggerClosePolygon();
 	void RemoveLastVertex();
 	void CancelDrawing();
+	void ToggleCutHoleMode();
+	void GenerateSlabsFromClosedWalls(bool bIsCeiling);
+	bool IsCutHoleMode() const;
 	int32 GetCurrentVertexCount() const { return CurrentVertices.Num(); }
 
 protected:

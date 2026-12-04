@@ -2,6 +2,7 @@
 
 #include "WorldCreationWallTool.h"
 #include "WorldCreationEditorMode.h"
+#include "WorldCreationArchitectureSolver.h"
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
 #include "InteractiveToolManager.h"
@@ -49,6 +50,7 @@ UWorldCreationWallToolProperties::UWorldCreationWallToolProperties()
 	bEnableLengthSnap = false;
 	SnapLength = 100;
 	bShowAnchors = false;
+	bAutoSplitIntersectingWalls = true;
 	CurrentLength = 0.0f;
 	WallCount = 0;
 	StatusText = TEXT("点击设置起点");
@@ -132,8 +134,8 @@ void UWorldCreationWallTool::Setup()
 		FInputRayHit Hit = FindRayHit(DevicePos.WorldRay, HitPos);
 		if (Hit.bHit)
 		{
-			// 仅开启显示锚点时检查锚点高亮
 			bHasHighlightedAnchor = false;
+			bHasTJunctionSnap = false;
 			if (Properties->bShowAnchors)
 			{
 				for (const FVector& AP : PersistentAnchors)
@@ -146,6 +148,16 @@ void UWorldCreationWallTool::Setup()
 					}
 				}
 			}
+			if (!bHasHighlightedAnchor && Properties->bAutoSplitIntersectingWalls)
+			{
+				AWorldCreationWallActor* HitMidWall = nullptr;
+				const int32 FloorLvl = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+				if (FWorldCreationArchitectureSolver::FindSnapPointOnWallSegment(
+					TargetWorld, FloorLvl, HitPos, static_cast<float>(Properties->CloseThreshold), TJunctionSnapPos, HitMidWall))
+				{
+					bHasTJunctionSnap = true;
+				}
+			}
 			if (bIsDrawing && bHasValidStart)
 			{
 				FVector Pos = EndPoint;
@@ -153,13 +165,18 @@ void UWorldCreationWallTool::Setup()
 				{
 					bool bSnapped = false;
 					Pos = SnapToAnchor(HitPos, bSnapped);
-					if (!bSnapped) Pos = SnapEndPointWithLength(HitPos);
-				} else {
- 					Pos = SnapEndPointWithLength(HitPos);
- 				}
- 				EndPoint = Pos;
+					if (!bSnapped)
+					{
+						Pos = bHasTJunctionSnap ? TJunctionSnapPos : SnapEndPointWithLength(HitPos);
+					}
+				}
+				else
+				{
+					Pos = bHasTJunctionSnap ? TJunctionSnapPos : SnapEndPointWithLength(HitPos);
+				}
+				EndPoint = Pos;
 				UpdatePreview();
- 			}
+			}
  		}
  	};
  	HoverBehavior->OnUpdateHoverFunc = [this](const FInputDeviceRay& DevicePos) -> bool
@@ -168,8 +185,8 @@ void UWorldCreationWallTool::Setup()
 		FInputRayHit Hit = FindRayHit(DevicePos.WorldRay, HitPos);
 		if (Hit.bHit)
 		{
-			// 仅开启显示锚点时检查锚点高亮
 			bHasHighlightedAnchor = false;
+			bHasTJunctionSnap = false;
 			if (Properties->bShowAnchors)
 			{
 				for (const FVector& AP : PersistentAnchors)
@@ -182,6 +199,16 @@ void UWorldCreationWallTool::Setup()
 					}
 				}
 			}
+			if (!bHasHighlightedAnchor && Properties->bAutoSplitIntersectingWalls)
+			{
+				AWorldCreationWallActor* HitMidWall = nullptr;
+				const int32 FloorLvl = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+				if (FWorldCreationArchitectureSolver::FindSnapPointOnWallSegment(
+					TargetWorld, FloorLvl, HitPos, static_cast<float>(Properties->CloseThreshold), TJunctionSnapPos, HitMidWall))
+				{
+					bHasTJunctionSnap = true;
+				}
+			}
 			if (bIsDrawing && bHasValidStart)
 			{
 				FVector Pos = EndPoint;
@@ -189,11 +216,17 @@ void UWorldCreationWallTool::Setup()
 				{
 					bool bSnapped = false;
 					Pos = SnapToAnchor(HitPos, bSnapped);
-					if (!bSnapped) Pos = SnapEndPointWithLength(HitPos);
-				} else {
-					Pos = SnapEndPointWithLength(HitPos);
+					if (!bSnapped)
+					{
+						Pos = bHasTJunctionSnap ? TJunctionSnapPos : SnapEndPointWithLength(HitPos);
+					}
 				}
-				EndPoint = Pos;				UpdatePreview();
+				else
+				{
+					Pos = bHasTJunctionSnap ? TJunctionSnapPos : SnapEndPointWithLength(HitPos);
+				}
+				EndPoint = Pos;
+				UpdatePreview();
 			}
 		}
 		return true;
@@ -201,6 +234,7 @@ void UWorldCreationWallTool::Setup()
 	HoverBehavior->OnEndHoverFunc = [this]()
 	{
 		bHasHighlightedAnchor = false;
+		bHasTJunctionSnap = false;
 	};
 	AddInputBehavior(HoverBehavior);
 
@@ -272,6 +306,17 @@ void UWorldCreationWallTool::OnClickPress(const FInputDeviceRay& PressPos)
 			bHasHighlightedAnchor = false;
 			bool bSnapped = false;
 			StartPoint = Properties->bShowAnchors ? SnapToAnchor(HitPos, bSnapped) : HitPos;
+			if (!bSnapped && Properties->bAutoSplitIntersectingWalls)
+			{
+				AWorldCreationWallActor* HitMidWall = nullptr;
+				FVector MidSnapPos;
+				const int32 FloorLvl = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+				if (FWorldCreationArchitectureSolver::FindSnapPointOnWallSegment(
+					TargetWorld, FloorLvl, HitPos, static_cast<float>(Properties->CloseThreshold), MidSnapPos, HitMidWall))
+				{
+					StartPoint = MidSnapPos;
+				}
+			}
 			EndPoint = StartPoint;
 			FirstStartPoint = StartPoint;
 			bIsDrawing = true;
@@ -293,7 +338,19 @@ void UWorldCreationWallTool::OnClickPress(const FInputDeviceRay& PressPos)
 
 			bool bSnapped = false;
 			FVector SnappedHit = Properties->bShowAnchors ? SnapToAnchor(HitPos, bSnapped) : HitPos;
-			if (!bSnapped || !Properties->bShowAnchors)
+			if (!bSnapped && Properties->bAutoSplitIntersectingWalls)
+			{
+				AWorldCreationWallActor* HitMidWall = nullptr;
+				FVector MidSnapPos;
+				const int32 FloorLvl = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+				if (FWorldCreationArchitectureSolver::FindSnapPointOnWallSegment(
+					TargetWorld, FloorLvl, HitPos, static_cast<float>(Properties->CloseThreshold), MidSnapPos, HitMidWall))
+				{
+					SnappedHit = MidSnapPos;
+					bSnapped = true;
+				}
+			}
+			if (!bSnapped)
 			{
 				EndPoint = SnapEndPointWithLength(HitPos);
 			}
@@ -447,24 +504,18 @@ void UWorldCreationWallTool::SpawnWallActor()
 	Params.WallMaterial = Properties->WallMaterial;
 	Params.FloorLevel = ParentMode ? ParentMode->ActiveFloorLevel : 0;
 
-	FVector Center = (StartPoint + EndPoint) * 0.5f;
-	Center.Z = StartPoint.Z + Params.Height * 0.5f;
+	const FString Label = FString::Printf(TEXT("Wall_%d"), SpawnedWalls.Num());
+	TArray<AWorldCreationWallActor*> CreatedWalls = FWorldCreationArchitectureSolver::SpawnWallWithAutoSplit(
+		TargetWorld, Params, Properties->bAutoSplitIntersectingWalls, Label);
 
-	FActorSpawnParameters SpawnParams;
-	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	SpawnParams.ObjectFlags = RF_Transactional;
-
-	AWorldCreationWallActor* NewWall = TargetWorld->SpawnActor<AWorldCreationWallActor>(Center, FRotator::ZeroRotator, SpawnParams);
-	if (NewWall)
+	for (AWorldCreationWallActor* W : CreatedWalls)
 	{
-		NewWall->Modify();
-		NewWall->SetWallParameters(Params);
-		NewWall->SetActorLabel(FString::Printf(TEXT("Wall_%d"), SpawnedWalls.Num()));
-		SpawnedWalls.Add(NewWall);
-		Properties->WallCount = SpawnedWalls.Num();
-
-		// 更新墙角斜切（新墙与相邻墙）
-		AWorldCreationWallActor::UpdateWallAndNeighbors(NewWall, TargetWorld);
+		SpawnedWalls.Add(W);
+	}
+	Properties->WallCount = SpawnedWalls.Num();
+	if (Properties->bShowAnchors)
+	{
+		RefreshAnchorsFromWorld();
 	}
 
 	// 直接记录锚点，不依赖从世界读回
@@ -548,6 +599,25 @@ void UWorldCreationWallTool::UndoLastWallSegment()
 	else if (bIsDrawing)
 	{
 		CancelDrawing();
+	}
+}
+
+void UWorldCreationWallTool::GenerateSlabsFromClosedWalls(bool bIsCeiling)
+{
+	if (!TargetWorld) return;
+
+	const int32 FloorLvl = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+	const float WorkZ = ParentMode ? ParentMode->GetActiveWorkPlaneZ() : 0.0f;
+	const float Thickness = ParentMode ? static_cast<float>(ParentMode->SavedFloorThickness) : 20.0f;
+	UMaterialInterface* Mat = ParentMode ? ParentMode->SavedFloorMaterial.Get() : nullptr;
+
+	FString StatusMsg;
+	FWorldCreationArchitectureSolver::GenerateSlabsFromClosedWalls(
+		TargetWorld, FloorLvl, WorkZ, Thickness, Mat, bIsCeiling, nullptr, &StatusMsg);
+
+	if (Properties && !StatusMsg.IsEmpty())
+	{
+		Properties->StatusText = StatusMsg;
 	}
 }
 
@@ -669,6 +739,18 @@ void UWorldCreationWallTool::Render(IToolsContextRenderAPI* RenderAPI)
 				DrawAnchorCross(PDI, AP, FColor::Yellow);
 			}
 		}
+	}
+
+	// T 字路口吸附指示（青色菱形十字）
+	if (bHasTJunctionSnap)
+	{
+		const float TS = 20.0f;
+		const FColor TCol(0, 220, 255);
+		PDI->DrawLine(TJunctionSnapPos + FVector(TS, 0, 0), TJunctionSnapPos + FVector(0, TS, 0), TCol, SDPG_Foreground, 3.0f, 0.0f, true);
+		PDI->DrawLine(TJunctionSnapPos + FVector(0, TS, 0), TJunctionSnapPos + FVector(-TS, 0, 0), TCol, SDPG_Foreground, 3.0f, 0.0f, true);
+		PDI->DrawLine(TJunctionSnapPos + FVector(-TS, 0, 0), TJunctionSnapPos + FVector(0, -TS, 0), TCol, SDPG_Foreground, 3.0f, 0.0f, true);
+		PDI->DrawLine(TJunctionSnapPos + FVector(0, -TS, 0), TJunctionSnapPos + FVector(TS, 0, 0), TCol, SDPG_Foreground, 3.0f, 0.0f, true);
+		PDI->DrawPoint(TJunctionSnapPos, TCol, 10.0f, SDPG_Foreground);
 	}
 
 	if (!bIsDrawing || !bHasValidStart)

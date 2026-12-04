@@ -528,6 +528,8 @@ void AWorldCreationWallActor::UpdateMiterAngles()
 
 	float StartMiter = 0.0f;
 	float EndMiter = 0.0f;
+	int32 StartConnCount = 0;
+	int32 EndConnCount = 0;
 
 	for (TActorIterator<AWorldCreationWallActor> It(World); It; ++It)
 	{
@@ -550,6 +552,7 @@ void AWorldCreationWallActor::UpdateMiterAngles()
 		const bool bStartToOtherEnd = AreWallEndpointsConnected(MyStart, OtherEnd, Threshold);
 		if (bStartToOtherStart || bStartToOtherEnd)
 		{
+			++StartConnCount;
 			const FVector OtherDirAtJoint = bStartToOtherStart
 				? (OtherEnd - OtherStart).GetSafeNormal2D()
 				: (OtherStart - OtherEnd).GetSafeNormal2D();
@@ -573,6 +576,7 @@ void AWorldCreationWallActor::UpdateMiterAngles()
 		const bool bEndToOtherEnd = AreWallEndpointsConnected(MyEnd, OtherEnd, Threshold);
 		if (bEndToOtherStart || bEndToOtherEnd)
 		{
+			++EndConnCount;
 			const FVector OtherDirAtJoint = bEndToOtherStart
 				? (OtherEnd - OtherStart).GetSafeNormal2D()
 				: (OtherStart - OtherEnd).GetSafeNormal2D();
@@ -593,8 +597,9 @@ void AWorldCreationWallActor::UpdateMiterAngles()
 		}
 	}
 
-	WallParams.StartMiterAngle = StartMiter;
-	WallParams.EndMiterAngle = EndMiter;
+	// 仅标准两墙转角（L 型）使用斜切；T 字/十字路口（>=2 面邻墙汇交）使用 0° 平齐对接避免尖角穿模
+	WallParams.StartMiterAngle = (StartConnCount == 1) ? StartMiter : 0.0f;
+	WallParams.EndMiterAngle = (EndConnCount == 1) ? EndMiter : 0.0f;
 }
 
 void AWorldCreationWallActor::UpdateWallAndNeighbors(AWorldCreationWallActor* TargetWall, UWorld* World)

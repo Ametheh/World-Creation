@@ -190,11 +190,18 @@ public:
 	bool BakeSelectedToStaticMesh(bool bReplaceOriginal);
 	bool BakeAllToStaticMesh(bool bReplaceOriginal);
 
+	// === Phase 3 建筑联动操作 ===
+	void GenerateSlabsFromWalls(bool bIsCeiling);
+	bool CutStairwellHoleForSelected();
+	bool ClearHolesOnSelectedFloor();
+
 	bool HasSelection() const { return SelectedActors.Num() > 0; }
 	int32 GetSelectionCount() const { return SelectedActors.Num(); }
 	bool IsDoorModeEnabled() const;
 	bool HasSelectedOpening() const;
 	bool HasSelectedFloorVertex() const;
+	bool HasSelectedStairOrRamp() const;
+	bool HasSelectedFloorWithHoles() const;
 	AActor* GetSelectedBuildActor() const { return SelectedActor; }
 
 protected:

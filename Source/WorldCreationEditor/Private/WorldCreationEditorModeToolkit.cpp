@@ -326,6 +326,61 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 					]
 				]
 
+				// 建筑拓扑联动快捷区（闭合房间生成地板/天花板、楼梯井挖洞、清楼板洞口）
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.0f, 2.0f, 0.0f, 4.0f)
+				[
+					SNew(SWrapBox)
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("SelectGenFloorBtn", "闭合墙体→地板"))
+						.ToolTipText(LOCTEXT("SelectGenFloorTip", "自动检测当前楼层（或已选墙体）的闭合房间并一键生成地板"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->GenerateSlabsFromWalls(false);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("SelectGenCeilBtn", "闭合墙体→天花板"))
+						.ToolTipText(LOCTEXT("SelectGenCeilTip", "自动检测闭合房间并在墙顶一键生成天花板"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->GenerateSlabsFromWalls(true);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("CutStairwellBtn", "按楼梯挖上层洞口"))
+						.Visibility_Lambda([this]() { return (GetSelectTool() && GetSelectTool()->HasSelectedStairOrRamp()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.ToolTipText(LOCTEXT("CutStairwellTip", "根据当前选中的楼梯/坡道尺寸，自动在上方楼板挖出楼梯井洞口"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->CutStairwellHoleForSelected();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("ClearFloorHolesBtn", "清除楼板洞口"))
+						.Visibility_Lambda([this]() { return (GetSelectTool() && GetSelectTool()->HasSelectedFloorWithHoles()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ClearHolesOnSelectedFloor();
+							return FReply::Handled();
+						})
+					]
+				]
+
 				// 门窗预设快捷栏（仅在门洞模式下显示）
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -470,6 +525,26 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 						return FReply::Handled();
 					})
 				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("WallGenFloorBtn", "闭合墙体→地板"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->GenerateSlabsFromClosedWalls(false);
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("WallGenCeilBtn", "闭合墙体→天花板"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->GenerateSlabsFromClosedWalls(true);
+						return FReply::Handled();
+					})
+				]
 			]
 
 			// === FloorTool 快捷操作区 ===
@@ -483,7 +558,23 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 				+ SWrapBox::Slot()
 				[
 					SNew(SButton)
-					.Text(LOCTEXT("FloorCloseBtn", "闭合生成楼板 (Enter)"))
+					.Text_Lambda([this]() -> FText
+					{
+						return (GetFloorTool() && GetFloorTool()->IsCutHoleMode())
+							? LOCTEXT("FloorCutHoleOn", "开洞模式：开启")
+							: LOCTEXT("FloorCutHoleOff", "开洞模式：关闭");
+					})
+					.ToolTipText(LOCTEXT("FloorCutHoleTip", "开启后，在已有楼板区域内绘制多边形即可挖出楼梯井/天井洞口"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationFloorTool* Tool = GetFloorTool()) Tool->ToggleCutHoleMode();
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("FloorCloseBtn", "闭合生成/挖洞 (Enter)"))
 					.IsEnabled_Lambda([this]() { return GetFloorTool() && GetFloorTool()->GetCurrentVertexCount() >= 3; })
 					.OnClicked_Lambda([this]() -> FReply
 					{
@@ -510,6 +601,26 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 					.OnClicked_Lambda([this]() -> FReply
 					{
 						if (UWorldCreationFloorTool* Tool = GetFloorTool()) Tool->CancelDrawing();
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("FloorGenFromWallBtn", "闭合墙体→地板"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationFloorTool* Tool = GetFloorTool()) Tool->GenerateSlabsFromClosedWalls(false);
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("FloorGenCeilBtn", "闭合墙体→天花板"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationFloorTool* Tool = GetFloorTool()) Tool->GenerateSlabsFromClosedWalls(true);
 						return FReply::Handled();
 					})
 				]

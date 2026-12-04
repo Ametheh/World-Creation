@@ -51,6 +51,9 @@ public:
 	UPROPERTY(EditAnywhere, Category = "操作", meta = (DisplayName = "显示锚点"))
 	bool bShowAnchors = false;
 
+	UPROPERTY(EditAnywhere, Category = "吸附", meta = (DisplayName = "T字/十字自动打断墙体"))
+	bool bAutoSplitIntersectingWalls = true;
+
 	// === 信息 ===
 	UPROPERTY(VisibleAnywhere, Category = "信息", meta = (DisplayName = "当前长度"))
 	float CurrentLength = 0.0f;
@@ -106,6 +109,7 @@ public:
 	void FinishCurrentChain();
 	void CancelDrawing();
 	void UndoLastWallSegment();
+	void GenerateSlabsFromClosedWalls(bool bIsCeiling);
 	bool IsCurrentlyDrawing() const { return bIsDrawing; }
 
 protected:
@@ -138,6 +142,10 @@ protected:
 	// Hover 高亮锚点
 	bool bHasHighlightedAnchor = false;
 	FVector HighlightedAnchor = FVector::ZeroVector;
+
+	// T 字路口墙中段吸附高亮
+	bool bHasTJunctionSnap = false;
+	FVector TJunctionSnapPos = FVector::ZeroVector;
 
 	UPROPERTY()
 	AWorldCreationWallActor* PreviewWallActor = nullptr;

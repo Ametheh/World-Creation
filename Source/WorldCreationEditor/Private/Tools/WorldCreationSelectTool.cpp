@@ -7,6 +7,7 @@
 #include "WorldCreationRampActor.h"
 #include "WorldCreationFloorActor.h"
 #include "WorldCreationMeshBaker.h"
+#include "WorldCreationArchitectureSolver.h"
 #include "InteractiveToolManager.h"
 #include "ToolBuilderUtil.h"
 #include "BaseBehaviors/ClickDragBehavior.h"
@@ -1265,6 +1266,83 @@ bool UWorldCreationSelectTool::HasSelectedFloorVertex() const
 	return SelectedFloor && SelectedActors.Num() == 1 && SelectedFloor->GetVertices().IsValidIndex(SelectedFloorVertexIndex);
 }
 
+bool UWorldCreationSelectTool::HasSelectedStairOrRamp() const
+{
+	return SelectedActors.Num() == 1 && (SelectedType == EBuildActorType::Stair || SelectedType == EBuildActorType::Ramp);
+}
+
+bool UWorldCreationSelectTool::HasSelectedFloorWithHoles() const
+{
+	return SelectedFloor && SelectedActors.Num() == 1 && SelectedFloor->GetHoles().Num() > 0;
+}
+
+void UWorldCreationSelectTool::GenerateSlabsFromWalls(bool bIsCeiling)
+{
+	if (!TargetWorld) return;
+
+	// 若用户多选了 >= 3 面墙，则仅针对所选墙体生成；否则针对当前活动楼层的全部墙体
+	TArray<AWorldCreationWallActor*> SelectedWalls;
+	for (const TObjectPtr<AActor>& Ptr : SelectedActors)
+	{
+		if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Ptr.Get()))
+		{
+			SelectedWalls.Add(W);
+		}
+	}
+
+	const int32 FloorLvl = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+	const float WorkZ = ParentMode ? ParentMode->GetActiveWorkPlaneZ() : 0.0f;
+	const float Thickness = ParentMode ? static_cast<float>(ParentMode->SavedFloorThickness) : 20.0f;
+	UMaterialInterface* Mat = ParentMode ? ParentMode->SavedFloorMaterial.Get() : nullptr;
+
+	FString StatusMsg;
+	FWorldCreationArchitectureSolver::GenerateSlabsFromClosedWalls(
+		TargetWorld, FloorLvl, WorkZ, Thickness, Mat, bIsCeiling,
+		SelectedWalls.Num() >= 3 ? &SelectedWalls : nullptr, &StatusMsg);
+
+	if (Properties && !StatusMsg.IsEmpty())
+	{
+		Properties->StatusText = StatusMsg;
+	}
+	RefreshAnchors();
+}
+
+bool UWorldCreationSelectTool::CutStairwellHoleForSelected()
+{
+	if (!TargetWorld || !HasSelectedStairOrRamp() || !SelectedActor)
+	{
+		if (Properties) Properties->StatusText = TEXT("请先单选一个楼梯或坡道再执行自动挖洞");
+		return false;
+	}
+
+	FString StatusMsg;
+	AWorldCreationFloorActor* CutFloor = FWorldCreationArchitectureSolver::CutStairwellHoleForActor(
+		TargetWorld, SelectedActor, 15.0f, &StatusMsg);
+
+	if (Properties && !StatusMsg.IsEmpty())
+	{
+		Properties->StatusText = StatusMsg;
+	}
+	return CutFloor != nullptr;
+}
+
+bool UWorldCreationSelectTool::ClearHolesOnSelectedFloor()
+{
+	if (!HasSelectedFloorWithHoles() || !SelectedFloor)
+	{
+		return false;
+	}
+
+	FScopedTransaction Transaction(LOCTEXT("ClearFloorHolesTx", "清除楼板全部洞口"));
+	SelectedFloor->Modify();
+	SelectedFloor->ClearHoles();
+	if (Properties)
+	{
+		Properties->StatusText = FString::Printf(TEXT("已清除楼板 %s 的全部洞口"), *SelectedFloor->GetActorLabel());
+	}
+	return true;
+}
+
 // ===== 射线检测 =====
 
 FInputRayHit UWorldCreationSelectTool::FindRayHit(const FRay& WorldRay, FVector& HitPos)
@@ -1490,6 +1568,18 @@ void UWorldCreationSelectTool::Render(IToolsContextRenderAPI* RenderAPI)
 				PDI->DrawLine(FVector(A.X, A.Y, TopZ), FVector(B.X, B.Y, TopZ), Cyan, SDPG_Foreground, 3.0f, 0.0f, true);
 				PDI->DrawLine(FVector(A.X, A.Y, BotZ), FVector(B.X, B.Y, BotZ), Cyan, SDPG_Foreground, 2.0f, 0.0f, true);
 				PDI->DrawLine(FVector(A.X, A.Y, BotZ), FVector(A.X, A.Y, TopZ), Cyan, SDPG_Foreground, 2.0f, 0.0f, true);
+			}
+
+			// 绘制楼板已有洞口轮廓（品红色）
+			for (const FFloorHole& Hole : F->GetHoles())
+			{
+				const int32 HN = Hole.Vertices.Num();
+				for (int32 h = 0; h < HN; ++h)
+				{
+					const FVector& HA = Hole.Vertices[h];
+					const FVector& HB = Hole.Vertices[(h + 1) % HN];
+					PDI->DrawLine(FVector(HA.X, HA.Y, TopZ), FVector(HB.X, HB.Y, TopZ), FColor::Magenta, SDPG_Foreground, 2.5f, 0.0f, true);
+				}
 			}
 
 			// 单选楼板时绘制可拖拽顶点与边中点插入柄

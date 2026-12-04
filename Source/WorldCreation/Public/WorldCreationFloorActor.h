@@ -34,7 +34,20 @@ struct FFloorParameters
 };
 
 /**
- * 楼板 Actor - 支持任意简单多边形（含凹多边形）程序化楼板
+ * 楼板内部洞口结构体（用于楼梯井、天井等）
+ */
+USTRUCT(BlueprintType)
+struct FFloorHole
+{
+	GENERATED_BODY()
+
+	/** 洞口边界顶点（世界坐标，至少 3 个点） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板开洞", meta = (DisplayName = "洞口顶点"))
+	TArray<FVector> Vertices;
+};
+
+/**
+ * 楼板 Actor - 支持任意简单多边形（含凹多边形）与多洞口（楼梯井/天井）的程序化楼板
  */
 UCLASS(BlueprintType)
 class WORLDCREATION_API AWorldCreationFloorActor : public AActor
@@ -55,33 +68,49 @@ public:
 	/** 设置是否生成物理碰撞（预览 Actor 可关闭） */
 	void SetCreateCollision(bool bCreate);
 
-	/** 设置顶点（世界坐标） */
+	/** 设置外边界顶点（世界坐标） */
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	void SetVertices(const TArray<FVector>& InVertices);
 
-	/** 获取顶点（世界坐标） */
+	/** 获取外边界顶点（世界坐标） */
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	const TArray<FVector>& GetVertices() const { return Vertices; }
 
-	/** 添加顶点 */
+	/** 添加外边界顶点 */
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	void AddVertex(const FVector& Vertex);
 
-	/** 更新顶点 */
+	/** 更新外边界顶点 */
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	void UpdateVertex(int32 Index, const FVector& NewVertex);
+
+	// === 楼板洞口（楼梯井/天井）操作 ===
+	UFUNCTION(BlueprintCallable, Category = "Floor|Holes")
+	void AddHole(const TArray<FVector>& HoleVertices);
+
+	UFUNCTION(BlueprintCallable, Category = "Floor|Holes")
+	void RemoveHole(int32 Index);
+
+	UFUNCTION(BlueprintCallable, Category = "Floor|Holes")
+	void ClearHoles();
+
+	UFUNCTION(BlueprintCallable, Category = "Floor|Holes")
+	const TArray<FFloorHole>& GetHoles() const { return Holes; }
+
+	/** 检测二维世界点是否落在楼板外边界多边形内 */
+	bool ContainsPoint2D(const FVector2D& Point2D) const;
 
 	/** 重建网格与碰撞 */
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	void RebuildMesh();
 
-	/** 从当前 Actor Transform 反向同步世界顶点与高度 */
+	/** 从当前 Actor Transform 反向同步世界顶点、洞口与高度 */
 	void SyncParametersFromActorTransform();
 
 	/** 获取楼板中心点（世界坐标） */
 	FVector GetFloorCenter() const;
 
-	/** 获取顶点数量 */
+	/** 获取外边界顶点数量 */
 	int32 GetVertexCount() const { return Vertices.Num(); }
 
 	/** 获取程序化网格组件（供烘焙器等读取） */
@@ -100,8 +129,8 @@ public:
 #endif
 
 protected:
-	/** 使用 Ear Clipping 创建三角形索引 */
-	TArray<int32> Triangulate(bool& bOutIsCCW) const;
+	/** 支持带洞多边形的桥接 + Ear Clipping 三角化（输出合并后的 2D 顶点与三角形索引） */
+	void TriangulateWithHoles(TArray<FVector2D>& OutPolyVerts, TArray<int32>& OutTriangles, bool& bOutOuterIsCCW) const;
 
 	/** 检查多边形是否有效（至少3个点） */
 	bool IsPolygonValid() const;
@@ -109,9 +138,13 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板", meta = (DisplayName = "楼板参数"))
 	FFloorParameters FloorParams;
 
-	/** 楼板顶点（世界坐标，顺时针或逆时针） */
+	/** 楼板外边界顶点（世界坐标，顺时针或逆时针） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板", meta = (DisplayName = "顶点列表"))
 	TArray<FVector> Vertices;
+
+	/** 楼板内部洞口列表（楼梯井/天井） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "楼板", meta = (DisplayName = "洞口列表"))
+	TArray<FFloorHole> Holes;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "楼板", meta = (DisplayName = "楼板网格"))
 	TObjectPtr<UProceduralMeshComponent> FloorMesh;
