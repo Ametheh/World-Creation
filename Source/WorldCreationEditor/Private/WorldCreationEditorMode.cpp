@@ -9,6 +9,7 @@
 #include "Tools/EdModeInteractiveToolsContext.h"
 
 #include "InteractiveToolManager.h"
+#include "BaseGizmos/TransformGizmoUtil.h"
 #include "ToolContextInterfaces.h"
 #include "SceneManagement.h"
 #include "EngineUtils.h"
@@ -65,6 +66,13 @@ void UWorldCreationEditorMode::ActorSelectionChangeNotify()
 void UWorldCreationEditorMode::Enter()
 {
 	UEdMode::Enter();
+
+	// 注册 Transform Gizmo 上下文对象，供 SelectTool 等工具创建 CombinedTransformGizmo。
+	// 参考 ModelingToolsEditorMode：不在 Exit() 中注销，避免与其他共享 ToolsContext 的模式切换时相互破坏。
+	if (UInteractiveToolsContext* ToolsContext = GetInteractiveToolsContext())
+	{
+		UE::TransformGizmoUtil::RegisterTransformGizmoContextObject(ToolsContext);
+	}
 
 	const FWorldCreationEditorModeCommands& Commands = FWorldCreationEditorModeCommands::Get();
 

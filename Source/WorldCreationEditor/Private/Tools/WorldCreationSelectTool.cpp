@@ -276,6 +276,12 @@ void UWorldCreationSelectTool::UpdateTransformGizmo()
 		return;
 	}
 
+	UInteractiveToolManager* ToolMgr = GetToolManager();
+	if (!ToolMgr)
+	{
+		return;
+	}
+
 	TransformProxy = NewObject<UTransformProxy>(this);
 	TransformProxy->SetTransform(SelectedActor->GetActorTransform());
 
@@ -284,7 +290,7 @@ void UWorldCreationSelectTool::UpdateTransformGizmo()
 	TransformProxy->OnEndTransformEdit.AddUObject(this, &UWorldCreationSelectTool::OnEndGizmoTransformEdit);
 
 	TransformGizmo = UE::TransformGizmoUtil::CreateCustomTransformGizmo(
-		GetToolManager(),
+		ToolMgr,
 		ETransformGizmoSubElements::TranslateRotateUniformScale,
 		this,
 		TEXT("WorldCreationSelectToolGizmo")
@@ -292,7 +298,7 @@ void UWorldCreationSelectTool::UpdateTransformGizmo()
 
 	if (TransformGizmo)
 	{
-		TransformGizmo->SetActiveTarget(TransformProxy, GetToolManager());
+		TransformGizmo->SetActiveTarget(TransformProxy, ToolMgr);
 	}
 }
 
@@ -365,7 +371,13 @@ void UWorldCreationSelectTool::DestroyTransformGizmo()
 {
 	if (TransformGizmo)
 	{
-		GetToolManager()->GetPairedGizmoManager()->DestroyGizmo(TransformGizmo);
+		if (UInteractiveToolManager* ToolMgr = GetToolManager())
+		{
+			if (UInteractiveGizmoManager* GizmoMgr = ToolMgr->GetPairedGizmoManager())
+			{
+				GizmoMgr->DestroyGizmo(TransformGizmo);
+			}
+		}
 		TransformGizmo = nullptr;
 	}
 	if (TransformProxy)
