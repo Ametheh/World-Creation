@@ -61,8 +61,8 @@ public:
 	/** Compute planar box-projected UV for a local position and surface normal. */
 	static FVector2D ComputePlanarUV(const FVector& Pos, const FVector& Normal, float UVScale = DefaultUVScale);
 
-	/** Upload built geometry into section 0 of a ProceduralMeshComponent. */
-	void ApplyToComponent(UProceduralMeshComponent* Component, bool bCreateCollision = true, int32 SectionIndex = 0) const;
+	/** Upload built geometry into a section of a ProceduralMeshComponent. */
+	void ApplyToComponent(UProceduralMeshComponent* Component, bool bCreateCollision = true, int32 SectionIndex = 0, bool bClearExistingSections = true) const;
 
 	bool IsEmpty() const { return Vertices.Num() == 0 || Triangles.Num() == 0; }
 };

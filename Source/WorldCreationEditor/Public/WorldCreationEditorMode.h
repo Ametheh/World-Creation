@@ -3,6 +3,8 @@
 #pragma once
 
 #include "Tools/UEdMode.h"
+#include "WorldCreationWallActor.h"
+#include "WorldCreationBlockActor.h"
 #include "WorldCreationEditorMode.generated.h"
 
 class IToolsContextRenderAPI;
@@ -21,6 +23,8 @@ public:
 	static FString FloorToolName;       // 绘制楼板
 	static FString StairToolName;       // 绘制楼梯
 	static FString RampToolName;        // 绘制斜坡
+	static FString BlockToolName;       // 放置柱/过梁/掩体
+	static FString RailingToolName;     // 绘制护栏
 	static FString ReferenceToolName;   // 参考图像
 
 	UWorldCreationEditorMode();
@@ -85,6 +89,11 @@ public:
 	int32 SavedSelectOpeningWidth = 90;
 	int32 SavedSelectOpeningHeight = 210;
 	int32 SavedSelectOpeningZOffset = 0;
+	EWallOpeningShape SavedSelectOpeningShape = EWallOpeningShape::Rectangle;
+	int32 SavedSelectOpeningArchSegments = 12;
+	bool SavedSelectOpeningGenerateFrame = false;
+	int32 SavedSelectOpeningFrameThickness = 6;
+	int32 SavedSelectOpeningFrameDepthOffset = 3;
 
 	// 持久化的楼板工具参数
 	int32 SavedFloorThickness = 20;
@@ -128,4 +137,35 @@ public:
 	bool SavedRampEnableLengthSnap = false;
 	int32 SavedRampSnapLength = 100;
 	bool SavedRampShowAnchors = false;
+
+	// 持久化的柱/过梁/掩体工具参数
+	EWorldCreationBlockShape SavedBlockShape = EWorldCreationBlockShape::SquareColumn;
+	bool SavedBlockAutoFitStoryHeight = true;
+	int32 SavedBlockWidth = 40;
+	int32 SavedBlockDepth = 40;
+	int32 SavedBlockHeight = 300;
+	int32 SavedBlockZOffset = 0;
+	int32 SavedBlockYaw = 0;
+	int32 SavedBlockCylinderSides = 16;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedBlockMaterial = nullptr;
+	bool SavedBlockGridSnap = true;
+	int32 SavedBlockGridSize = 20;
+	bool SavedBlockShowAnchors = true;
+
+	// 持久化的护栏工具参数
+	int32 SavedRailingHeight = 105;
+	int32 SavedRailingPostSpacing = 120;
+	int32 SavedRailingHandrailWidth = 8;
+	int32 SavedRailingPostSize = 6;
+	bool SavedRailingMiddleRail = true;
+	bool SavedRailingBottomRail = false;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedRailingMaterial = nullptr;
+	bool SavedRailingContinuous = true;
+	bool SavedRailingEnableAngleSnap = false;
+	int32 SavedRailingSnapAngle = 15;
+	bool SavedRailingEnableLengthSnap = false;
+	int32 SavedRailingSnapLength = 50;
+	bool SavedRailingShowAnchors = true;
 };

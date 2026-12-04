@@ -5,6 +5,8 @@
 #include "WorldCreationFloorActor.h"
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
+#include "WorldCreationBlockActor.h"
+#include "WorldCreationRailingActor.h"
 
 #include "ProceduralMeshComponent.h"
 #include "MeshDescription.h"
@@ -48,6 +50,14 @@ UProceduralMeshComponent* FWorldCreationMeshBaker::GetBuildActorProceduralMesh(c
 	if (const AWorldCreationRampActor* Ramp = Cast<AWorldCreationRampActor>(Actor))
 	{
 		return Ramp->GetProceduralMeshComponent();
+	}
+	if (const AWorldCreationBlockActor* Block = Cast<AWorldCreationBlockActor>(Actor))
+	{
+		return Block->GetProceduralMeshComponent();
+	}
+	if (const AWorldCreationRailingActor* Railing = Cast<AWorldCreationRailingActor>(Actor))
+	{
+		return Railing->GetProceduralMeshComponent();
 	}
 	return nullptr;
 }

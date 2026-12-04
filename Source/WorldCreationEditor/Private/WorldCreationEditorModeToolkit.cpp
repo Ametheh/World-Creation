@@ -6,6 +6,8 @@
 #include "Tools/WorldCreationFloorTool.h"
 #include "Tools/WorldCreationStairTool.h"
 #include "Tools/WorldCreationRampTool.h"
+#include "Tools/WorldCreationBlockTool.h"
+#include "Tools/WorldCreationRailingTool.h"
 #include "Tools/WorldCreationReferenceTool.h"
 
 #include "InteractiveToolManager.h"
@@ -49,6 +51,8 @@ UWorldCreationWallTool* FWorldCreationEditorModeToolkit::GetWallTool() const { r
 UWorldCreationFloorTool* FWorldCreationEditorModeToolkit::GetFloorTool() const { return Cast<UWorldCreationFloorTool>(GetActiveTool()); }
 UWorldCreationStairTool* FWorldCreationEditorModeToolkit::GetStairTool() const { return Cast<UWorldCreationStairTool>(GetActiveTool()); }
 UWorldCreationRampTool* FWorldCreationEditorModeToolkit::GetRampTool() const { return Cast<UWorldCreationRampTool>(GetActiveTool()); }
+UWorldCreationBlockTool* FWorldCreationEditorModeToolkit::GetBlockTool() const { return Cast<UWorldCreationBlockTool>(GetActiveTool()); }
+UWorldCreationRailingTool* FWorldCreationEditorModeToolkit::GetRailingTool() const { return Cast<UWorldCreationRailingTool>(GetActiveTool()); }
 UWorldCreationReferenceTool* FWorldCreationEditorModeToolkit::GetReferenceTool() const { return Cast<UWorldCreationReferenceTool>(GetActiveTool()); }
 
 void FWorldCreationEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolkitHost, TWeakObjectPtr<UEdMode> InOwningMode)
@@ -371,6 +375,42 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 					+ SWrapBox::Slot()
 					[
 						SNew(SButton)
+						.Text(LOCTEXT("GenStairRailingsBtn", "生成两侧护栏"))
+						.Visibility_Lambda([this]() { return (GetSelectTool() && GetSelectTool()->HasSelectedStairOrRamp()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.ToolTipText(LOCTEXT("GenStairRailingsTip", "沿当前选中的楼梯/坡道左右两侧自动生成斜向护栏"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->GenerateRailingsForSelectedStairOrRamp();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("GenFloorEdgeRailingsBtn", "沿楼板边缘生成护栏"))
+						.Visibility_Lambda([this]() { return (GetSelectTool() && GetSelectTool()->HasSelectedFloor()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.ToolTipText(LOCTEXT("GenFloorEdgeRailingsTip", "沿楼板无墙外边缘自动生成护栏（自动跳过已有墙体/护栏边）"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->GenerateRailingsForSelectedFloor(false);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("GenFloorHoleRailingsBtn", "沿洞口生成护栏"))
+						.Visibility_Lambda([this]() { return (GetSelectTool() && GetSelectTool()->HasSelectedFloorWithHoles()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.ToolTipText(LOCTEXT("GenFloorHoleRailingsTip", "沿楼板楼梯井/天井洞口边缘自动生成护栏"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->GenerateRailingsForSelectedFloor(true);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
 						.Text(LOCTEXT("ClearFloorHolesBtn", "清除楼板洞口"))
 						.Visibility_Lambda([this]() { return (GetSelectTool() && GetSelectTool()->HasSelectedFloorWithHoles()) ? EVisibility::Visible : EVisibility::Collapsed; })
 						.OnClicked_Lambda([this]() -> FReply
@@ -393,7 +433,7 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 					.Padding(0.0f, 0.0f, 0.0f, 4.0f)
 					[
 						SNew(STextBlock)
-						.Text(LOCTEXT("DoorPresetHeader", "门窗快捷预设"))
+						.Text(LOCTEXT("DoorPresetHeader", "门窗快捷预设（支持拱形与门窗框）"))
 						.Font(FAppStyle::GetFontStyle("DetailsView.CategoryFontStyle"))
 					]
 					+ SVerticalBox::Slot()
@@ -408,7 +448,17 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 							.Text(LOCTEXT("PresetSingleDoor", "单开门 90×210"))
 							.OnClicked_Lambda([this]() -> FReply
 							{
-								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(90, 210, 0);
+								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(90, 210, 0, EWallOpeningShape::Rectangle, false);
+								return FReply::Handled();
+							})
+						]
+						+ SWrapBox::Slot()
+						[
+							SNew(SButton)
+							.Text(LOCTEXT("PresetFramedDoor", "带框门 95×215"))
+							.OnClicked_Lambda([this]() -> FReply
+							{
+								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(95, 215, 0, EWallOpeningShape::Rectangle, true);
 								return FReply::Handled();
 							})
 						]
@@ -418,17 +468,37 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 							.Text(LOCTEXT("PresetDoubleDoor", "双开门 180×220"))
 							.OnClicked_Lambda([this]() -> FReply
 							{
-								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(180, 220, 0);
+								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(180, 220, 0, EWallOpeningShape::Rectangle, true);
 								return FReply::Handled();
 							})
 						]
 						+ SWrapBox::Slot()
 						[
 							SNew(SButton)
-							.Text(LOCTEXT("PresetWindow", "标准窗 150×120"))
+							.Text(LOCTEXT("PresetWindow", "带框窗 150×120"))
 							.OnClicked_Lambda([this]() -> FReply
 							{
-								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(150, 120, 90);
+								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(150, 120, 90, EWallOpeningShape::Rectangle, true);
+								return FReply::Handled();
+							})
+						]
+						+ SWrapBox::Slot()
+						[
+							SNew(SButton)
+							.Text(LOCTEXT("PresetRoundArch", "圆拱门 120×240"))
+							.OnClicked_Lambda([this]() -> FReply
+							{
+								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(120, 240, 0, EWallOpeningShape::RoundArch, true);
+								return FReply::Handled();
+							})
+						]
+						+ SWrapBox::Slot()
+						[
+							SNew(SButton)
+							.Text(LOCTEXT("PresetPointedArch", "尖拱门 120×260"))
+							.OnClicked_Lambda([this]() -> FReply
+							{
+								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(120, 260, 0, EWallOpeningShape::PointedArch, true);
 								return FReply::Handled();
 							})
 						]
@@ -638,6 +708,139 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 				[
 					SNew(STextBlock)
 					.Text(LOCTEXT("StairRampHint", "按住左键拖动生成，Esc 取消，Ctrl+Z 撤回"))
+				]
+			]
+
+			// === BlockTool 柱/过梁/掩体预设区 ===
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SWrapBox)
+				.Visibility_Lambda([this]() { return GetBlockTool() ? EVisibility::Visible : EVisibility::Collapsed; })
+				.UseAllottedSize(true)
+				.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("BlockSquareColBtn", "方柱 40×40"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationBlockTool* Tool = GetBlockTool()) Tool->ApplyPreset(EWorldCreationBlockShape::SquareColumn, 40, 40, 300, 0, true, TEXT("方柱 40×40（自动层高）"));
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("BlockRoundColBtn", "圆柱 Ø50"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationBlockTool* Tool = GetBlockTool()) Tool->ApplyPreset(EWorldCreationBlockShape::RoundColumn, 50, 50, 300, 0, true, TEXT("圆柱 Ø50（自动层高）"));
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("BlockBeamBtn", "贴顶过梁"))
+					.ToolTipText(LOCTEXT("BlockBeamTip", "自动贴齐当前层顶，支持拖拉两点直接跨距生成横梁"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationBlockTool* Tool = GetBlockTool()) Tool->ApplyPreset(EWorldCreationBlockShape::Beam, 300, 30, 40, -1, false, TEXT("贴顶过梁（拖拉跨距）"));
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("BlockHalfCoverBtn", "半高掩体 110cm"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationBlockTool* Tool = GetBlockTool()) Tool->ApplyPreset(EWorldCreationBlockShape::CoverBox, 180, 50, 110, 0, false, TEXT("半高掩体 180×50×110"));
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("BlockFullCoverBtn", "全高掩体 220cm"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationBlockTool* Tool = GetBlockTool()) Tool->ApplyPreset(EWorldCreationBlockShape::CoverBox, 180, 50, 220, 0, false, TEXT("全高掩体 180×50×220"));
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("BlockPedestalBtn", "箱体/台座"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationBlockTool* Tool = GetBlockTool()) Tool->ApplyPreset(EWorldCreationBlockShape::CoverBox, 120, 120, 100, 0, false, TEXT("箱体/台座 120×120×100"));
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("BlockRot45Btn", "旋转 +45°"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationBlockTool* Tool = GetBlockTool()) Tool->RotateYaw(45);
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("BlockRot90Btn", "旋转 +90°"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationBlockTool* Tool = GetBlockTool()) Tool->RotateYaw(90);
+						return FReply::Handled();
+					})
+				]
+			]
+
+			// === RailingTool 护栏快捷操作区 ===
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SWrapBox)
+				.Visibility_Lambda([this]() { return GetRailingTool() ? EVisibility::Visible : EVisibility::Collapsed; })
+				.UseAllottedSize(true)
+				.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("RailingFinishBtn", "结束当前段 (Enter)"))
+					.IsEnabled_Lambda([this]() { return GetRailingTool() && GetRailingTool()->IsCurrentlyDrawing(); })
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationRailingTool* Tool = GetRailingTool()) Tool->FinishCurrentChain();
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("RailingUndoBtn", "回退上一护栏段 (Backspace)"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationRailingTool* Tool = GetRailingTool()) Tool->UndoLastSegment();
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("RailingCancelBtn", "取消绘制 (Esc)"))
+					.IsEnabled_Lambda([this]() { return GetRailingTool() && GetRailingTool()->IsCurrentlyDrawing(); })
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationRailingTool* Tool = GetRailingTool()) Tool->CancelDrawing();
+						return FReply::Handled();
+					})
 				]
 			]
 

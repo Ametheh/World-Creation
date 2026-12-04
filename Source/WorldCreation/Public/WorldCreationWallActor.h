@@ -31,6 +31,10 @@ struct FWallParameters
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "墙体材质"))
 	TObjectPtr<UMaterialInterface> WallMaterial = nullptr;
 
+	/** 门窗框材质（未指定时自动沿用墙体材质） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "门窗框材质"))
+	TObjectPtr<UMaterialInterface> FrameMaterial = nullptr;
+
 	// === 墙角斜切参数 ===
 	// 起始端斜切角度（度），0=垂直，正值=向外斜切，负值=向内斜切
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙角斜切", meta = (DisplayName = "起始斜切角", ClampMin = "-60.0", ClampMax = "60.0"))
@@ -50,7 +54,18 @@ struct FWallParameters
 };
 
 /**
- * 墙体开洞结构体
+ * 门洞/窗洞轮廓形状
+ */
+UENUM(BlueprintType)
+enum class EWallOpeningShape : uint8
+{
+	Rectangle   UMETA(DisplayName = "矩形"),
+	RoundArch   UMETA(DisplayName = "圆拱"),
+	PointedArch UMETA(DisplayName = "尖拱")
+};
+
+/**
+ * 墙体开洞结构体（支持矩形、圆拱、尖拱及参数化门窗框）
  */
 USTRUCT(BlueprintType)
 struct FWallOpening
@@ -72,6 +87,26 @@ struct FWallOpening
 	/** 洞口底部距地面高度 (cm)，0 = 落地的门洞 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "离地高度", ClampMin = "0.0"))
 	float ZOffset = 0.0f;
+
+	/** 洞口形状（矩形 / 圆拱 / 尖拱） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "洞口形状"))
+	EWallOpeningShape Shape = EWallOpeningShape::Rectangle;
+
+	/** 拱形曲线分段数（仅圆拱/尖拱生效） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "拱形分段数", ClampMin = "4", ClampMax = "32"))
+	int32 ArchSegments = 12;
+
+	/** 是否生成参数化门框/窗框占位体 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "生成门窗框"))
+	bool bGenerateFrame = false;
+
+	/** 门窗框边框厚度 (cm) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "边框厚度 (cm)", ClampMin = "1.0", ClampMax = "30.0"))
+	float FrameThickness = 6.0f;
+
+	/** 门窗框相对墙面两侧凸出的深度 (cm) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "边框凸出深度 (cm)", ClampMin = "0.0", ClampMax = "20.0"))
+	float FrameDepthOffset = 2.5f;
 };
 
 /**

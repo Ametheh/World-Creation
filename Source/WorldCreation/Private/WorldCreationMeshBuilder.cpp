@@ -198,14 +198,22 @@ void FWorldCreationMeshBuilder::AddQuadAutoUV(
 	);
 }
 
-void FWorldCreationMeshBuilder::ApplyToComponent(UProceduralMeshComponent* Component, bool bCreateCollision, int32 SectionIndex) const
+void FWorldCreationMeshBuilder::ApplyToComponent(UProceduralMeshComponent* Component, bool bCreateCollision, int32 SectionIndex, bool bClearExistingSections) const
 {
 	if (!Component)
 	{
 		return;
 	}
 
-	Component->ClearAllMeshSections();
+	if (bClearExistingSections)
+	{
+		Component->ClearAllMeshSections();
+	}
+	else
+	{
+		Component->ClearMeshSection(SectionIndex);
+	}
+
 	if (!IsEmpty())
 	{
 		Component->CreateMeshSection(SectionIndex, Vertices, Triangles, Normals, UVs, Colors, Tangents, bCreateCollision);

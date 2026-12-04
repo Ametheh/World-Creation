@@ -54,6 +54,20 @@ void FWorldCreationEditorModeCommands::RegisterCommands()
 		FInputChord());
 	ToolCommands.Add(RampTool);
 
+	UI_COMMAND(BlockTool,
+		"柱/掩体",
+		"放置方柱、圆柱、过梁与半高/全高掩体块",
+		EUserInterfaceActionType::ToggleButton,
+		FInputChord());
+	ToolCommands.Add(BlockTool);
+
+	UI_COMMAND(RailingTool,
+		"护栏",
+		"连续绘制水平或斜向参数化护栏（支持扶手、中横杆与立柱间距）",
+		EUserInterfaceActionType::ToggleButton,
+		FInputChord());
+	ToolCommands.Add(RailingTool);
+
 	UI_COMMAND(ReferenceTool,
 		"参考图",
 		"显示参考平面图叠加层以便描图",

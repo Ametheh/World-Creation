@@ -4,6 +4,7 @@
 #include "WorldCreationFloorActor.h"
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
+#include "WorldCreationRailingActor.h"
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -836,6 +837,248 @@ AWorldCreationFloorActor* FWorldCreationArchitectureSolver::CutStairwellHoleForA
 		*OutStatusMsg = FString::Printf(TEXT("已在上层楼板 %s 中挖出楼梯井洞口"), *BestFloor->GetActorLabel());
 	}
 	return BestFloor;
+}
+
+// ============================================================================
+// 4. 一键沿楼梯 / 坡道 / 楼板边缘自动生成护栏
+// ============================================================================
+
+TArray<AWorldCreationRailingActor*> FWorldCreationArchitectureSolver::GenerateRailingsForStairOrRamp(
+	UWorld* World,
+	AActor* StairOrRampActor,
+	float RailingHeight,
+	UMaterialInterface* RailingMaterial,
+	FString* OutStatusMsg)
+{
+	TArray<AWorldCreationRailingActor*> Result;
+	if (!World || !StairOrRampActor || !IsValid(StairOrRampActor))
+	{
+		if (OutStatusMsg) *OutStatusMsg = TEXT("请先选中一个楼梯或坡道构件");
+		return Result;
+	}
+
+	FVector StartPt = FVector::ZeroVector;
+	FVector EndPt = FVector::ZeroVector;
+	float Width = 120.0f;
+	float StartZOff = 0.0f;
+	float EndZOff = 0.0f;
+	int32 FloorLvl = 0;
+
+	if (const AWorldCreationStairActor* Stair = Cast<AWorldCreationStairActor>(StairOrRampActor))
+	{
+		const FStairParameters& P = Stair->GetStairParameters();
+		StartPt = P.StartPoint;
+		EndPt = P.EndPoint;
+		Width = P.Width;
+		StartZOff = 0.0f;
+		EndZOff = P.TotalHeight;
+		FloorLvl = P.FloorLevel;
+	}
+	else if (const AWorldCreationRampActor* Ramp = Cast<AWorldCreationRampActor>(StairOrRampActor))
+	{
+		const FRampParameters& P = Ramp->GetRampParameters();
+		StartPt = P.StartPoint;
+		EndPt = P.EndPoint;
+		Width = P.Width;
+		StartZOff = P.StartHeight;
+		EndZOff = P.EndHeight;
+		FloorLvl = P.FloorLevel;
+	}
+	else
+	{
+		if (OutStatusMsg) *OutStatusMsg = TEXT("该功能仅支持选中的楼梯或坡道构件");
+		return Result;
+	}
+
+	const FVector Dir2D = (EndPt - StartPt).GetSafeNormal2D();
+	if (Dir2D.IsNearlyZero())
+	{
+		if (OutStatusMsg) *OutStatusMsg = TEXT("楼梯/坡道水平长度过短，无法生成护栏");
+		return Result;
+	}
+
+	const FVector Right2D = FVector::CrossProduct(FVector::UpVector, Dir2D).GetSafeNormal();
+	const float InsetOffset = FMath::Max(1.0f, Width * 0.5f - 4.0f);
+
+	FScopedTransaction Transaction(LOCTEXT("GenStairRailingsTx", "沿楼梯/坡道生成两侧护栏"));
+
+	const float Sides[2] = { -1.0f, 1.0f };
+	const TCHAR* SideNames[2] = { TEXT("L"), TEXT("R") };
+
+	for (int32 s = 0; s < 2; ++s)
+	{
+		const FVector Offset = Right2D * (Sides[s] * InsetOffset);
+		FRailingParameters RP;
+		RP.StartPoint = FVector(StartPt.X + Offset.X, StartPt.Y + Offset.Y, StartPt.Z);
+		RP.EndPoint = FVector(EndPt.X + Offset.X, EndPt.Y + Offset.Y, StartPt.Z);
+		RP.StartZOffset = StartZOff;
+		RP.EndZOffset = EndZOff;
+		RP.RailingHeight = FMath::Max(20.0f, RailingHeight);
+		RP.RailingMaterial = RailingMaterial;
+		RP.FloorLevel = FloorLvl;
+
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AWorldCreationRailingActor* Railing = World->SpawnActor<AWorldCreationRailingActor>(
+			AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams))
+		{
+			Railing->Modify();
+			Railing->SetRailingParameters(RP);
+			Railing->SetActorLabel(FString::Printf(TEXT("Railing_%s_%s"), *StairOrRampActor->GetActorLabel(), SideNames[s]));
+			Result.Add(Railing);
+		}
+	}
+
+	if (OutStatusMsg)
+	{
+		*OutStatusMsg = FString::Printf(TEXT("已沿 %s 生成两侧斜向护栏（共 %d 段）"), *StairOrRampActor->GetActorLabel(), Result.Num());
+	}
+	return Result;
+}
+
+TArray<AWorldCreationRailingActor*> FWorldCreationArchitectureSolver::GenerateRailingsForFloor(
+	UWorld* World,
+	AWorldCreationFloorActor* FloorActor,
+	float RailingHeight,
+	UMaterialInterface* RailingMaterial,
+	bool bOnlyHoles,
+	FString* OutStatusMsg)
+{
+	TArray<AWorldCreationRailingActor*> Result;
+	if (!World || !FloorActor || !IsValid(FloorActor))
+	{
+		if (OutStatusMsg) *OutStatusMsg = TEXT("请先选中一个楼板构件");
+		return Result;
+	}
+
+	const FFloorParameters& FP = FloorActor->GetFloorParameters();
+	const float TopZ = FP.Height;
+	const int32 FloorLvl = FP.FloorLevel;
+
+	// 收集需要生成护栏的多边形环
+	TArray<TArray<FVector>> LoopsToGuard;
+	if (bOnlyHoles)
+	{
+		for (const FFloorHole& Hole : FloorActor->GetHoles())
+		{
+			if (Hole.Vertices.Num() >= 3)
+			{
+				LoopsToGuard.Add(Hole.Vertices);
+			}
+		}
+		if (LoopsToGuard.Num() == 0)
+		{
+			if (OutStatusMsg) *OutStatusMsg = TEXT("当前楼板没有洞口可生成护栏");
+			return Result;
+		}
+	}
+	else
+	{
+		const TArray<FVector>& OuterVerts = FloorActor->GetVertices();
+		if (OuterVerts.Num() >= 3)
+		{
+			LoopsToGuard.Add(OuterVerts);
+		}
+	}
+
+	// 收集已有同层墙体和护栏线段，避免在已有墙或护栏的位置重复生成
+	TArray<TPair<FVector2D, FVector2D>> ExistingBarriers;
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		AActor* Act = *It;
+		if (!Act || !IsValid(Act) || Act->HasAnyFlags(RF_Transient)) continue;
+		if (const AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Act))
+		{
+			const FWallParameters& WP = W->GetWallParameters();
+			if (FMath::Abs(WP.StartPoint.Z - TopZ) < 80.0f)
+			{
+				ExistingBarriers.Emplace(FVector2D(WP.StartPoint.X, WP.StartPoint.Y), FVector2D(WP.EndPoint.X, WP.EndPoint.Y));
+			}
+		}
+		else if (const AWorldCreationRailingActor* R = Cast<AWorldCreationRailingActor>(Act))
+		{
+			const FRailingParameters& RP = R->GetRailingParameters();
+			if (FMath::Abs(RP.StartPoint.Z + RP.StartZOffset - TopZ) < 60.0f)
+			{
+				ExistingBarriers.Emplace(FVector2D(RP.StartPoint.X, RP.StartPoint.Y), FVector2D(RP.EndPoint.X, RP.EndPoint.Y));
+			}
+		}
+	}
+
+	auto IsEdgeCovered = [&ExistingBarriers](const FVector2D& A, const FVector2D& B) -> bool
+	{
+		const FVector2D Mid = (A + B) * 0.5f;
+		const FVector2D EdgeDir = (B - A).GetSafeNormal();
+		for (const auto& Seg : ExistingBarriers)
+		{
+			const FVector2D SegDir = (Seg.Value - Seg.Key).GetSafeNormal();
+			if (FMath::Abs(FVector2D::DotProduct(EdgeDir, SegDir)) < 0.85f) continue;
+
+			const FVector2D AB = Seg.Value - Seg.Key;
+			const float LenSq = AB.SizeSquared();
+			if (LenSq < 1.0f) continue;
+			const float T = FMath::Clamp(FVector2D::DotProduct(Mid - Seg.Key, AB) / LenSq, 0.0f, 1.0f);
+			const FVector2D Closest = Seg.Key + AB * T;
+			if (FVector2D::Distance(Mid, Closest) < 35.0f)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	FScopedTransaction Transaction(bOnlyHoles
+		? LOCTEXT("GenHoleRailingsTx", "沿楼板洞口生成护栏")
+		: LOCTEXT("GenFloorEdgeRailingsTx", "沿楼板边缘生成护栏"));
+
+	int32 EdgeCounter = 0;
+	for (const TArray<FVector>& Loop : LoopsToGuard)
+	{
+		const int32 N = Loop.Num();
+		for (int32 i = 0; i < N; ++i)
+		{
+			const FVector& VA = Loop[i];
+			const FVector& VB = Loop[(i + 1) % N];
+			const FVector2D A2D(VA.X, VA.Y);
+			const FVector2D B2D(VB.X, VB.Y);
+			if (FVector2D::Distance(A2D, B2D) < 15.0f) continue;
+			if (IsEdgeCovered(A2D, B2D)) continue;
+
+			FRailingParameters RP;
+			RP.StartPoint = FVector(VA.X, VA.Y, TopZ);
+			RP.EndPoint = FVector(VB.X, VB.Y, TopZ);
+			RP.StartZOffset = 0.0f;
+			RP.EndZOffset = 0.0f;
+			RP.RailingHeight = FMath::Max(20.0f, RailingHeight);
+			RP.RailingMaterial = RailingMaterial;
+			RP.FloorLevel = FloorLvl;
+
+			FActorSpawnParameters SpawnParams;
+			SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			if (AWorldCreationRailingActor* Railing = World->SpawnActor<AWorldCreationRailingActor>(
+				AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams))
+			{
+				Railing->Modify();
+				Railing->SetRailingParameters(RP);
+				EdgeCounter++;
+				Railing->SetActorLabel(FString::Printf(TEXT("Railing_%s_%d"), *FloorActor->GetActorLabel(), EdgeCounter));
+				Result.Add(Railing);
+			}
+		}
+	}
+
+	if (OutStatusMsg)
+	{
+		if (Result.Num() > 0)
+		{
+			*OutStatusMsg = FString::Printf(TEXT("已沿 %s 生成 %d 段护栏（已自动跳过已有墙体/护栏边）"), *FloorActor->GetActorLabel(), Result.Num());
+		}
+		else
+		{
+			*OutStatusMsg = TEXT("所有边缘均已有墙体或护栏覆盖，未新增护栏");
+		}
+	}
+	return Result;
 }
 
 #undef LOCTEXT_NAMESPACE

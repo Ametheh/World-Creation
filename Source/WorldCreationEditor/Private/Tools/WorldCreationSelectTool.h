@@ -9,6 +9,8 @@
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
 #include "WorldCreationFloorActor.h"
+#include "WorldCreationBlockActor.h"
+#include "WorldCreationRailingActor.h"
 #include "WorldCreationSelectTool.generated.h"
 
 class UWorldCreationEditorMode;
@@ -25,7 +27,9 @@ enum class EBuildActorType : uint8
 	Wall,
 	Stair,
 	Ramp,
-	Floor
+	Floor,
+	Block,
+	Railing
 };
 
 /**
@@ -52,6 +56,12 @@ public:
 	UPROPERTY()
 	bool bHasFloorSelected = false;
 
+	UPROPERTY()
+	bool bHasBlockSelected = false;
+
+	UPROPERTY()
+	bool bHasRailingSelected = false;
+
 	// === 基础交互设置 ===
 	UPROPERTY(EditAnywhere, Category = "交互与吸附", meta = (DisplayName = "显示共享锚点"))
 	bool bShowAnchors = true;
@@ -72,6 +82,12 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "门洞模式", meta = (DisplayName = "选中门洞索引", EditCondition = "bDoorMode", EditConditionHides))
 	int32 SelectedOpeningIndex = -1;
 
+	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "洞口形状", EditCondition = "bDoorMode", EditConditionHides))
+	EWallOpeningShape OpeningShape = EWallOpeningShape::Rectangle;
+
+	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "拱形分段数", EditCondition = "bDoorMode", EditConditionHides, UIMin = "4", UIMax = "32"))
+	int32 OpeningArchSegments = 12;
+
 	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "门洞宽度", EditCondition = "bDoorMode", EditConditionHides, UIMin = "10", UIMax = "400"))
 	int32 OpeningWidth = 90;
 
@@ -80,6 +96,15 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "门洞离地高度", EditCondition = "bDoorMode", EditConditionHides, UIMin = "0", UIMax = "300"))
 	int32 OpeningZOffset = 0;
+
+	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "生成门窗框", EditCondition = "bDoorMode", EditConditionHides))
+	bool bOpeningGenerateFrame = false;
+
+	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "边框厚度 (cm)", EditCondition = "bDoorMode && bOpeningGenerateFrame", EditConditionHides, UIMin = "2", UIMax = "25"))
+	int32 OpeningFrameThickness = 6;
+
+	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "边框凸出深度 (cm)", EditCondition = "bDoorMode && bOpeningGenerateFrame", EditConditionHides, UIMin = "0", UIMax = "15"))
+	int32 OpeningFrameDepthOffset = 3;
 
 	// === 墙体参数（仅选中墙体时显示，多选时批量生效） ===
 	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "墙体高度", EditCondition = "bHasWallSelected", EditConditionHides, UIMin = "10", UIMax = "1000"))
@@ -90,6 +115,9 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "墙体材质", EditCondition = "bHasWallSelected", EditConditionHides))
 	TObjectPtr<UMaterialInterface> WallMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "门窗框材质", EditCondition = "bHasWallSelected", EditConditionHides))
+	TObjectPtr<UMaterialInterface> WallFrameMaterial = nullptr;
 
 	UPROPERTY(VisibleAnywhere, Category = "选中墙体", meta = (DisplayName = "墙体长度 (cm)", EditCondition = "bHasWallSelected", EditConditionHides))
 	float WallLength = 0.0f;
@@ -129,6 +157,47 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "选中楼板", meta = (DisplayName = "楼板材质", EditCondition = "bHasFloorSelected", EditConditionHides))
 	TObjectPtr<UMaterialInterface> FloorMaterial = nullptr;
+
+	// === 选中柱/过梁/掩体参数 ===
+	UPROPERTY(EditAnywhere, Category = "选中柱/掩体", meta = (DisplayName = "构件类型", EditCondition = "bHasBlockSelected", EditConditionHides))
+	EWorldCreationBlockShape BlockShape = EWorldCreationBlockShape::SquareColumn;
+
+	UPROPERTY(EditAnywhere, Category = "选中柱/掩体", meta = (DisplayName = "长度/宽度 X (cm)", EditCondition = "bHasBlockSelected", EditConditionHides, UIMin = "5", UIMax = "1000"))
+	int32 BlockWidth = 40;
+
+	UPROPERTY(EditAnywhere, Category = "选中柱/掩体", meta = (DisplayName = "深度/厚度 Y (cm)", EditCondition = "bHasBlockSelected", EditConditionHides, UIMin = "5", UIMax = "1000"))
+	int32 BlockDepth = 40;
+
+	UPROPERTY(EditAnywhere, Category = "选中柱/掩体", meta = (DisplayName = "高度 Z (cm)", EditCondition = "bHasBlockSelected", EditConditionHides, UIMin = "5", UIMax = "1000"))
+	int32 BlockHeight = 300;
+
+	UPROPERTY(EditAnywhere, Category = "选中柱/掩体", meta = (DisplayName = "离地偏移 (cm)", EditCondition = "bHasBlockSelected", EditConditionHides, UIMin = "-500", UIMax = "1000"))
+	int32 BlockZOffset = 0;
+
+	UPROPERTY(EditAnywhere, Category = "选中柱/掩体", meta = (DisplayName = "圆柱分段数", EditCondition = "bHasBlockSelected", EditConditionHides, UIMin = "6", UIMax = "64"))
+	int32 BlockCylinderSides = 16;
+
+	UPROPERTY(EditAnywhere, Category = "选中柱/掩体", meta = (DisplayName = "材质", EditCondition = "bHasBlockSelected", EditConditionHides))
+	TObjectPtr<UMaterialInterface> BlockMaterial = nullptr;
+
+	// === 选中护栏参数 ===
+	UPROPERTY(EditAnywhere, Category = "选中护栏", meta = (DisplayName = "护栏高度 (cm)", EditCondition = "bHasRailingSelected", EditConditionHides, UIMin = "20", UIMax = "250"))
+	int32 RailingHeight = 105;
+
+	UPROPERTY(EditAnywhere, Category = "选中护栏", meta = (DisplayName = "立柱间距 (cm)", EditCondition = "bHasRailingSelected", EditConditionHides, UIMin = "20", UIMax = "400"))
+	int32 RailingPostSpacing = 120;
+
+	UPROPERTY(EditAnywhere, Category = "选中护栏", meta = (DisplayName = "扶手宽度 (cm)", EditCondition = "bHasRailingSelected", EditConditionHides, UIMin = "2", UIMax = "30"))
+	int32 RailingHandrailWidth = 8;
+
+	UPROPERTY(EditAnywhere, Category = "选中护栏", meta = (DisplayName = "包含中横杆", EditCondition = "bHasRailingSelected", EditConditionHides))
+	bool bRailingMiddleRail = true;
+
+	UPROPERTY(EditAnywhere, Category = "选中护栏", meta = (DisplayName = "包含下横杆", EditCondition = "bHasRailingSelected", EditConditionHides))
+	bool bRailingBottomRail = false;
+
+	UPROPERTY(EditAnywhere, Category = "选中护栏", meta = (DisplayName = "护栏材质", EditCondition = "bHasRailingSelected", EditConditionHides))
+	TObjectPtr<UMaterialInterface> RailingMaterial = nullptr;
 
 	// === 信息 ===
 	UPROPERTY(VisibleAnywhere, Category = "信息", meta = (DisplayName = "选中构件"))
@@ -185,15 +254,22 @@ public:
 	void ClearSelection();
 	void SelectAllOnActiveFloor();
 	void HandleBackspaceAction();
-	void ApplyOpeningPreset(int32 Width, int32 Height, int32 ZOffset);
+	void ApplyOpeningPreset(
+		int32 Width,
+		int32 Height,
+		int32 ZOffset,
+		EWallOpeningShape Shape = EWallOpeningShape::Rectangle,
+		bool bGenerateFrame = false);
 	bool DeleteSelectedOpening();
 	bool BakeSelectedToStaticMesh(bool bReplaceOriginal);
 	bool BakeAllToStaticMesh(bool bReplaceOriginal);
 
-	// === Phase 3 建筑联动操作 ===
+	// === Phase 3 & 4 建筑联动操作 ===
 	void GenerateSlabsFromWalls(bool bIsCeiling);
 	bool CutStairwellHoleForSelected();
 	bool ClearHolesOnSelectedFloor();
+	bool GenerateRailingsForSelectedStairOrRamp();
+	bool GenerateRailingsForSelectedFloor(bool bOnlyHoles);
 
 	bool HasSelection() const { return SelectedActors.Num() > 0; }
 	int32 GetSelectionCount() const { return SelectedActors.Num(); }
@@ -201,6 +277,7 @@ public:
 	bool HasSelectedOpening() const;
 	bool HasSelectedFloorVertex() const;
 	bool HasSelectedStairOrRamp() const;
+	bool HasSelectedFloor() const;
 	bool HasSelectedFloorWithHoles() const;
 	AActor* GetSelectedBuildActor() const { return SelectedActor; }
 
@@ -252,6 +329,12 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<AWorldCreationFloorActor> SelectedFloor = nullptr;
+
+	UPROPERTY()
+	TObjectPtr<AWorldCreationBlockActor> SelectedBlock = nullptr;
+
+	UPROPERTY()
+	TObjectPtr<AWorldCreationRailingActor> SelectedRailing = nullptr;
 
 	UPROPERTY()
 	TObjectPtr<AActor> SelectedActor = nullptr;

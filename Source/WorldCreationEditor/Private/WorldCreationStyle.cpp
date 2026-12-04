@@ -52,12 +52,14 @@ TSharedRef<FSlateStyleSet> FWorldCreationStyle::Create()
 	Style->Set("WorldCreation.ModeIcon", new IMAGE_BRUSH(TEXT("Icon128"), Icon40x40));
 	Style->Set("WorldCreation.ModeIcon.Small", new IMAGE_BRUSH(TEXT("Icon128"), Icon20x20));
 
-	// 6 大工具 SVG 图标（匹配 FWorldCreationEditorModeCommands 上下文名 "WorldCreationEditorMode"）
+	// 8 大工具 SVG 图标（匹配 FWorldCreationEditorModeCommands 上下文名 "WorldCreationEditorMode"）
 	Style->Set("WorldCreationEditorMode.SelectTool", new IMAGE_BRUSH_SVG(TEXT("Icons/SelectTool"), Icon20x20));
 	Style->Set("WorldCreationEditorMode.WallTool", new IMAGE_BRUSH_SVG(TEXT("Icons/WallTool"), Icon20x20));
 	Style->Set("WorldCreationEditorMode.FloorTool", new IMAGE_BRUSH_SVG(TEXT("Icons/FloorTool"), Icon20x20));
 	Style->Set("WorldCreationEditorMode.StairTool", new IMAGE_BRUSH_SVG(TEXT("Icons/StairTool"), Icon20x20));
 	Style->Set("WorldCreationEditorMode.RampTool", new IMAGE_BRUSH_SVG(TEXT("Icons/RampTool"), Icon20x20));
+	Style->Set("WorldCreationEditorMode.BlockTool", new IMAGE_BRUSH_SVG(TEXT("Icons/BlockTool"), Icon20x20));
+	Style->Set("WorldCreationEditorMode.RailingTool", new IMAGE_BRUSH_SVG(TEXT("Icons/RailingTool"), Icon20x20));
 	Style->Set("WorldCreationEditorMode.ReferenceTool", new IMAGE_BRUSH_SVG(TEXT("Icons/ReferenceTool"), Icon20x20));
 
 	return Style;

@@ -21,6 +21,8 @@ public:
 	TSharedPtr<FUICommandInfo> FloorTool;       // 绘制楼板
 	TSharedPtr<FUICommandInfo> StairTool;       // 绘制楼梯
 	TSharedPtr<FUICommandInfo> RampTool;        // 绘制斜坡
+	TSharedPtr<FUICommandInfo> BlockTool;       // 放置柱/过梁/掩体
+	TSharedPtr<FUICommandInfo> RailingTool;     // 绘制护栏
 	TSharedPtr<FUICommandInfo> ReferenceTool;   // 参考图像
 
 	// === 视口操作快捷键（不加入工具栏） ===

@@ -10,6 +10,8 @@ class UWorldCreationWallTool;
 class UWorldCreationFloorTool;
 class UWorldCreationStairTool;
 class UWorldCreationRampTool;
+class UWorldCreationBlockTool;
+class UWorldCreationRailingTool;
 class UWorldCreationReferenceTool;
 
 /**
@@ -38,6 +40,8 @@ private:
 	UWorldCreationFloorTool* GetFloorTool() const;
 	UWorldCreationStairTool* GetStairTool() const;
 	UWorldCreationRampTool* GetRampTool() const;
+	UWorldCreationBlockTool* GetBlockTool() const;
+	UWorldCreationRailingTool* GetRailingTool() const;
 	UWorldCreationReferenceTool* GetReferenceTool() const;
 
 	TSharedRef<SWidget> BuildWorkPlaneSection();

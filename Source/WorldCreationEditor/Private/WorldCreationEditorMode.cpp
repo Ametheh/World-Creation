@@ -18,6 +18,8 @@
 #include "WorldCreationFloorActor.h"
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
+#include "WorldCreationBlockActor.h"
+#include "WorldCreationRailingActor.h"
 
 #include "Tools/WorldCreationReferenceTool.h"
 #include "Tools/WorldCreationSelectTool.h"
@@ -25,6 +27,8 @@
 #include "Tools/WorldCreationFloorTool.h"
 #include "Tools/WorldCreationStairTool.h"
 #include "Tools/WorldCreationRampTool.h"
+#include "Tools/WorldCreationBlockTool.h"
+#include "Tools/WorldCreationRailingTool.h"
 
 #define LOCTEXT_NAMESPACE "WorldCreationEditorMode"
 
@@ -35,6 +39,8 @@ FString UWorldCreationEditorMode::WallToolName = TEXT("WorldCreation_WallTool");
 FString UWorldCreationEditorMode::FloorToolName = TEXT("WorldCreation_FloorTool");
 FString UWorldCreationEditorMode::StairToolName = TEXT("WorldCreation_StairTool");
 FString UWorldCreationEditorMode::RampToolName = TEXT("WorldCreation_RampTool");
+FString UWorldCreationEditorMode::BlockToolName = TEXT("WorldCreation_BlockTool");
+FString UWorldCreationEditorMode::RailingToolName = TEXT("WorldCreation_RailingTool");
 FString UWorldCreationEditorMode::ReferenceToolName = TEXT("WorldCreation_ReferenceTool");
 
 UWorldCreationEditorMode::UWorldCreationEditorMode()
@@ -81,6 +87,14 @@ void UWorldCreationEditorMode::Enter()
 	UWorldCreationRampToolBuilder* RampToolBuilder = NewObject<UWorldCreationRampToolBuilder>(this);
 	RampToolBuilder->SetParentMode(this);
 	RegisterTool(Commands.RampTool, RampToolName, RampToolBuilder);
+
+	UWorldCreationBlockToolBuilder* BlockToolBuilder = NewObject<UWorldCreationBlockToolBuilder>(this);
+	BlockToolBuilder->SetParentMode(this);
+	RegisterTool(Commands.BlockTool, BlockToolName, BlockToolBuilder);
+
+	UWorldCreationRailingToolBuilder* RailingToolBuilder = NewObject<UWorldCreationRailingToolBuilder>(this);
+	RailingToolBuilder->SetParentMode(this);
+	RegisterTool(Commands.RailingTool, RailingToolName, RailingToolBuilder);
 
 	UWorldCreationReferenceToolBuilder* RefToolBuilder = NewObject<UWorldCreationReferenceToolBuilder>(this);
 	RefToolBuilder->SetParentMode(this);
@@ -262,6 +276,16 @@ int32 UWorldCreationEditorMode::GetActorFloorLevel(const AActor* Actor, bool& bO
 		bOutIsBuildActor = true;
 		return Ramp->GetFloorLevel();
 	}
+	if (const AWorldCreationBlockActor* Block = Cast<AWorldCreationBlockActor>(Actor))
+	{
+		bOutIsBuildActor = true;
+		return Block->GetFloorLevel();
+	}
+	if (const AWorldCreationRailingActor* Railing = Cast<AWorldCreationRailingActor>(Actor))
+	{
+		bOutIsBuildActor = true;
+		return Railing->GetFloorLevel();
+	}
 	return 0;
 }
 
@@ -381,6 +405,10 @@ void UWorldCreationEditorMode::HandleConfirmAction()
 	{
 		WallTool->FinishCurrentChain();
 	}
+	else if (UWorldCreationRailingTool* RailingTool = Cast<UWorldCreationRailingTool>(ActiveTool))
+	{
+		RailingTool->FinishCurrentChain();
+	}
 }
 
 void UWorldCreationEditorMode::HandleCancelAction()
@@ -405,6 +433,14 @@ void UWorldCreationEditorMode::HandleCancelAction()
 	{
 		RampTool->CancelDrawing();
 	}
+	else if (UWorldCreationBlockTool* BlockTool = Cast<UWorldCreationBlockTool>(ActiveTool))
+	{
+		BlockTool->CancelDragging();
+	}
+	else if (UWorldCreationRailingTool* RailingTool = Cast<UWorldCreationRailingTool>(ActiveTool))
+	{
+		RailingTool->CancelDrawing();
+	}
 	else if (UWorldCreationSelectTool* SelectTool = Cast<UWorldCreationSelectTool>(ActiveTool))
 	{
 		SelectTool->ClearSelection();
@@ -424,6 +460,10 @@ void UWorldCreationEditorMode::HandleUndoLastStepAction()
 	else if (UWorldCreationWallTool* WallTool = Cast<UWorldCreationWallTool>(ActiveTool))
 	{
 		WallTool->UndoLastWallSegment();
+	}
+	else if (UWorldCreationRailingTool* RailingTool = Cast<UWorldCreationRailingTool>(ActiveTool))
+	{
+		RailingTool->UndoLastSegment();
 	}
 	else if (UWorldCreationSelectTool* SelectTool = Cast<UWorldCreationSelectTool>(ActiveTool))
 	{

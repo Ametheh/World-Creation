@@ -189,7 +189,18 @@ void AWorldCreationWallActor::RebuildMesh()
 	const FVector NormalRight = FVector::CrossProduct(FVector::UpVector, RightEdgeDir).GetSafeNormal();
 
 	// 本地开洞坐标（裁剪到墙体范围内）
-	struct FLocalOp { float L, R, B, T; };
+	struct FLocalOp
+	{
+		float L = 0.0f;
+		float R = 0.0f;
+		float B = 0.0f;
+		float T = 0.0f;
+		EWallOpeningShape Shape = EWallOpeningShape::Rectangle;
+		int32 ArchSegments = 12;
+		bool bGenerateFrame = false;
+		float FrameThickness = 6.0f;
+		float FrameDepthOffset = 2.5f;
+	};
 	TArray<FLocalOp> LocalOps;
 	for (const FWallOpening& Op : Openings)
 	{
@@ -200,7 +211,17 @@ void AWorldCreationWallActor::RebuildMesh()
 		const float T = FMath::Clamp(Op.ZOffset + Op.Height - H2, -H2, H2);
 		if (R - L > 0.1f && T - B > 0.1f)
 		{
-			LocalOps.Add({ L, R, B, T });
+			FLocalOp LO;
+			LO.L = L;
+			LO.R = R;
+			LO.B = B;
+			LO.T = T;
+			LO.Shape = Op.Shape;
+			LO.ArchSegments = FMath::Clamp(Op.ArchSegments, 4, 32);
+			LO.bGenerateFrame = Op.bGenerateFrame;
+			LO.FrameThickness = FMath::Clamp(Op.FrameThickness, 1.0f, 30.0f);
+			LO.FrameDepthOffset = FMath::Clamp(Op.FrameDepthOffset, 0.0f, 20.0f);
+			LocalOps.Add(LO);
 		}
 	}
 
@@ -352,22 +373,120 @@ void AWorldCreationWallActor::RebuildMesh()
 		}
 	}
 
-	// 洞口内侧四面
+	FWorldCreationMeshBuilder FrameBuilder;
+	auto EmitFrameBox = [&FrameBuilder, UVScale](float X0, float X1, float Y0, float Y1, float Z0, float Z1)
+	{
+		if (X1 - X0 < 0.2f || Y1 - Y0 < 0.2f || Z1 - Z0 < 0.2f) return;
+		const FVector B0(X0, Y0, Z0), B1(X1, Y0, Z0), B2(X1, Y1, Z0), B3(X0, Y1, Z0);
+		const FVector T0(X0, Y0, Z1), T1(X1, Y0, Z1), T2(X1, Y1, Z1), T3(X0, Y1, Z1);
+		FrameBuilder.AddQuadAutoUV(B0, B1, T1, T0, FVector( 0, -1,  0), UVScale);
+		FrameBuilder.AddQuadAutoUV(B1, B2, T2, T1, FVector( 1,  0,  0), UVScale);
+		FrameBuilder.AddQuadAutoUV(B2, B3, T3, T2, FVector( 0,  1,  0), UVScale);
+		FrameBuilder.AddQuadAutoUV(B3, B0, T0, T3, FVector(-1,  0,  0), UVScale);
+		FrameBuilder.AddQuadAutoUV(T0, T1, T2, T3, FVector( 0,  0,  1), UVScale);
+		FrameBuilder.AddQuadAutoUV(B3, B2, B1, B0, FVector( 0,  0, -1), UVScale);
+	};
+
+	// 洞口内侧壁面、拱形券面与参数化门窗框
 	for (const FLocalOp& LO : LocalOps)
 	{
+		const float OpW = LO.R - LO.L;
+		const float OpH = LO.T - LO.B;
+		const float Cx = (LO.L + LO.R) * 0.5f;
+		const float HalfW = OpW * 0.5f;
 		const float u0 = (LO.L + HalfLen) * UVScale;
 		const float u1 = (LO.R + HalfLen) * UVScale;
-		const float vHeight = (LO.T - LO.B) * UVScale;
 		const float vThick = WallParams.Thickness * UVScale;
 
-		// 洞顶面（法线向下）
-		if (LO.T < H2 - 0.1f)
+		float SpringZ = LO.T;
+		TArray<FVector2D> ArchPts; // (X, Z) 沿拱顶从左起拱点到右起拱点
+
+		if (LO.Shape == EWallOpeningShape::RoundArch && OpW > 2.0f && OpH > 2.0f)
 		{
+			const float ArchH = FMath::Min(HalfW, OpH * 0.55f);
+			SpringZ = LO.T - ArchH;
+			const int32 N = FMath::Clamp(LO.ArchSegments, 4, 32);
+			ArchPts.Reserve(N + 1);
+			for (int32 k = 0; k <= N; ++k)
+			{
+				const float Theta = PI * (1.0f - static_cast<float>(k) / static_cast<float>(N));
+				const float Px = Cx + HalfW * FMath::Cos(Theta);
+				const float Pz = SpringZ + ArchH * FMath::Sin(Theta);
+				ArchPts.Add(FVector2D(Px, Pz));
+			}
+		}
+		else if (LO.Shape == EWallOpeningShape::PointedArch && OpW > 2.0f && OpH > 2.0f)
+		{
+			const float ArchH = FMath::Min(HalfW * 1.25f, OpH * 0.65f);
+			SpringZ = LO.T - ArchH;
+			const int32 HalfN = FMath::Max(2, FMath::Clamp(LO.ArchSegments, 4, 32) / 2);
+			ArchPts.Reserve(HalfN * 2 + 1);
+
+			// 左半哥特尖拱弧：以右起拱点为圆心、洞宽为半径并归一化到 ArchH，起拱处切线垂直、顶点尖锐
+			constexpr float InvApexSin = 1.0f / 0.8660254f; // 1 / (sqrt(3)/2)
+			for (int32 k = 0; k <= HalfN; ++k)
+			{
+				const float U = static_cast<float>(k) / static_cast<float>(HalfN);
+				const float Px = LO.L + HalfW * U;
+				const float Ratio = FMath::Clamp((LO.R - Px) / OpW, 0.5f, 1.0f);
+				const float RawZ = FMath::Sqrt(FMath::Max(0.0f, 1.0f - Ratio * Ratio));
+				const float Pz = SpringZ + ArchH * FMath::Min(1.0f, RawZ * InvApexSin);
+				ArchPts.Add(FVector2D(Px, Pz));
+			}
+			// 右半对称镜像
+			for (int32 k = HalfN - 1; k >= 0; --k)
+			{
+				const FVector2D& Mirror = ArchPts[k];
+				ArchPts.Add(FVector2D(2.0f * Cx - Mirror.X, Mirror.Y));
+			}
+		}
+
+		// 若为拱形洞口：生成前后拱肩墙面（Spandrel）及拱腹内曲面（Intrados）
+		if (ArchPts.Num() >= 2)
+		{
+			float ArcDist = 0.0f;
+			for (int32 k = 0; k < ArchPts.Num() - 1; ++k)
+			{
+				const FVector2D& P0 = ArchPts[k];
+				const FVector2D& P1 = ArchPts[k + 1];
+				const float Ua = (P0.X + HalfLen) * UVScale;
+				const float Ub = (P1.X + HalfLen) * UVScale;
+				const float V0 = (P0.Y + H2) * UVScale;
+				const float V1 = (P1.Y + H2) * UVScale;
+				const float VTop = (LO.T + H2) * UVScale;
+
+				// 前面与背面拱肩（拱曲线到矩形上边界 LO.T）
+				Builder.AddQuad(
+					FVector(P0.X, HalfT, P0.Y), FVector(P1.X, HalfT, P1.Y),
+					FVector(P1.X, HalfT, LO.T), FVector(P0.X, HalfT, LO.T),
+					NormalFront, FVector2D(Ua, V0), FVector2D(Ub, V1), FVector2D(Ub, VTop), FVector2D(Ua, VTop));
+				Builder.AddQuad(
+					FVector(P0.X, -HalfT, P0.Y), FVector(P1.X, -HalfT, P1.Y),
+					FVector(P1.X, -HalfT, LO.T), FVector(P0.X, -HalfT, LO.T),
+					NormalBack, FVector2D(Ua, V0), FVector2D(Ub, V1), FVector2D(Ub, VTop), FVector2D(Ua, VTop));
+
+				// 拱腹内曲面（法线朝洞口内侧下方）
+				const float SegLen = FVector2D::Distance(P0, P1);
+				const FVector ArchInNormal = FVector(P1.Y - P0.Y, 0.0f, -(P1.X - P0.X)).GetSafeNormal();
+				const float S0 = ArcDist * UVScale;
+				const float S1 = (ArcDist + SegLen) * UVScale;
+				ArcDist += SegLen;
+
+				Builder.AddQuad(
+					FVector(P0.X, -HalfT, P0.Y), FVector(P1.X, -HalfT, P1.Y),
+					FVector(P1.X,  HalfT, P1.Y), FVector(P0.X,  HalfT, P0.Y),
+					ArchInNormal, FVector2D(S0, 0), FVector2D(S1, 0), FVector2D(S1, vThick), FVector2D(S0, vThick));
+			}
+		}
+		else if (LO.T < H2 - 0.1f)
+		{
+			// 矩形洞顶面（法线向下）
 			Builder.AddQuad(
 				FVector(LO.L, -HalfT, LO.T), FVector(LO.R, -HalfT, LO.T),
 				FVector(LO.R, HalfT, LO.T), FVector(LO.L, HalfT, LO.T),
 				NormalBottom, FVector2D(u0, 0), FVector2D(u1, 0), FVector2D(u1, vThick), FVector2D(u0, vThick));
 		}
+
 		// 洞底面/窗台（法线向上）
 		if (LO.B > -H2 + 0.1f)
 		{
@@ -376,21 +495,114 @@ void AWorldCreationWallActor::RebuildMesh()
 				FVector(LO.R, HalfT, LO.B), FVector(LO.L, HalfT, LO.B),
 				NormalTop, FVector2D(u0, 0), FVector2D(u1, 0), FVector2D(u1, vThick), FVector2D(u0, vThick));
 		}
-		// 洞左侧壁（法线朝 +X）
-		if (LO.L > -HalfLen + 0.1f)
+
+		// 洞左右竖直侧壁（高度到起拱点 SpringZ）
+		const float JambHeight = FMath::Max(0.0f, SpringZ - LO.B);
+		if (JambHeight > 0.1f)
 		{
-			Builder.AddQuad(
-				FVector(LO.L, -HalfT, LO.B), FVector(LO.L, -HalfT, LO.T),
-				FVector(LO.L, HalfT, LO.T), FVector(LO.L, HalfT, LO.B),
-				FVector(1, 0, 0), FVector2D(0, 0), FVector2D(0, vHeight), FVector2D(vThick, vHeight), FVector2D(vThick, 0));
+			const float vJamb = JambHeight * UVScale;
+			if (LO.L > -HalfLen + 0.1f)
+			{
+				Builder.AddQuad(
+					FVector(LO.L, -HalfT, LO.B), FVector(LO.L, -HalfT, SpringZ),
+					FVector(LO.L, HalfT, SpringZ), FVector(LO.L, HalfT, LO.B),
+					FVector(1, 0, 0), FVector2D(0, 0), FVector2D(0, vJamb), FVector2D(vThick, vJamb), FVector2D(vThick, 0));
+			}
+			if (LO.R < HalfLen - 0.1f)
+			{
+				Builder.AddQuad(
+					FVector(LO.R, -HalfT, LO.B), FVector(LO.R, -HalfT, SpringZ),
+					FVector(LO.R, HalfT, SpringZ), FVector(LO.R, HalfT, LO.B),
+					FVector(-1, 0, 0), FVector2D(0, 0), FVector2D(0, vJamb), FVector2D(vThick, vJamb), FVector2D(vThick, 0));
+			}
 		}
-		// 洞右侧壁（法线朝 -X）
-		if (LO.R < HalfLen - 0.1f)
+
+		// === 参数化门框/窗框占位体（写入 Section 1） ===
+		if (LO.bGenerateFrame)
 		{
-			Builder.AddQuad(
-				FVector(LO.R, -HalfT, LO.B), FVector(LO.R, -HalfT, LO.T),
-				FVector(LO.R, HalfT, LO.T), FVector(LO.R, HalfT, LO.B),
-				FVector(-1, 0, 0), FVector2D(0, 0), FVector2D(0, vHeight), FVector2D(vThick, vHeight), FVector2D(vThick, 0));
+			const float FT = FMath::Clamp(LO.FrameThickness, 1.0f, FMath::Min(OpW * 0.35f, OpH * 0.35f));
+			const float FY = HalfT + LO.FrameDepthOffset;
+
+			// 左右竖框
+			EmitFrameBox(LO.L, LO.L + FT, -FY, FY, LO.B, SpringZ);
+			EmitFrameBox(LO.R - FT, LO.R, -FY, FY, LO.B, SpringZ);
+
+			if (ArchPts.Num() >= 2)
+			{
+				// 沿拱形曲线生成内缩门框券套
+				const int32 NumPts = ArchPts.Num();
+				TArray<FVector2D> InnerPts;
+				InnerPts.Reserve(NumPts);
+				for (int32 k = 0; k < NumPts; ++k)
+				{
+					if (k == 0)
+					{
+						InnerPts.Add(FVector2D(LO.L + FT, SpringZ));
+						continue;
+					}
+					if (k == NumPts - 1)
+					{
+						InnerPts.Add(FVector2D(LO.R - FT, SpringZ));
+						continue;
+					}
+
+					const FVector2D& Prev = ArchPts[k - 1];
+					const FVector2D& Curr = ArchPts[k];
+					const FVector2D& Next = ArchPts[k + 1];
+					const FVector2D N0 = FVector2D(Curr.Y - Prev.Y, -(Curr.X - Prev.X)).GetSafeNormal();
+					const FVector2D N1 = FVector2D(Next.Y - Curr.Y, -(Next.X - Curr.X)).GetSafeNormal();
+					FVector2D AvgN = (N0 + N1).GetSafeNormal();
+					if (AvgN.IsNearlyZero()) AvgN = FVector2D(0.0f, -1.0f);
+
+					// 斜接补偿防止尖拱顶点变薄
+					const float CosHalf = FMath::Max(0.5f, FVector2D::DotProduct(AvgN, N0));
+					const float OffsetLen = FMath::Min(FT / CosHalf, FT * 1.6f);
+					FVector2D InPt = Curr + AvgN * OffsetLen;
+					InPt.Y = FMath::Max(InPt.Y, LO.B + FT);
+					InnerPts.Add(InPt);
+				}
+
+				for (int32 k = 0; k < NumPts - 1; ++k)
+				{
+					const FVector2D& O0 = ArchPts[k];
+					const FVector2D& O1 = ArchPts[k + 1];
+					const FVector2D& I0 = InnerPts[k];
+					const FVector2D& I1 = InnerPts[k + 1];
+
+					// 前后面券套环
+					FrameBuilder.AddQuadAutoUV(
+						FVector(I0.X, FY, I0.Y), FVector(I1.X, FY, I1.Y),
+						FVector(O1.X, FY, O1.Y), FVector(O0.X, FY, O0.Y),
+						NormalFront, UVScale);
+					FrameBuilder.AddQuadAutoUV(
+						FVector(I0.X, -FY, I0.Y), FVector(I1.X, -FY, I1.Y),
+						FVector(O1.X, -FY, O1.Y), FVector(O0.X, -FY, O0.Y),
+						NormalBack, UVScale);
+
+					// 内侧缘与外侧缘
+					const FVector InNorm = FVector(I1.Y - I0.Y, 0.0f, -(I1.X - I0.X)).GetSafeNormal();
+					const FVector OutNorm = -FVector(O1.Y - O0.Y, 0.0f, -(O1.X - O0.X)).GetSafeNormal();
+					FrameBuilder.AddQuadAutoUV(
+						FVector(I0.X, -FY, I0.Y), FVector(I1.X, -FY, I1.Y),
+						FVector(I1.X,  FY, I1.Y), FVector(I0.X,  FY, I0.Y),
+						InNorm, UVScale);
+					FrameBuilder.AddQuadAutoUV(
+						FVector(O0.X, -FY, O0.Y), FVector(O1.X, -FY, O1.Y),
+						FVector(O1.X,  FY, O1.Y), FVector(O0.X,  FY, O0.Y),
+						OutNorm, UVScale);
+				}
+			}
+			else
+			{
+				// 矩形顶框
+				EmitFrameBox(LO.L, LO.R, -FY, FY, LO.T - FT, LO.T);
+			}
+
+			// 窗洞底部加厚窗台板（仅非落地洞口）
+			if (LO.B > -H2 + 1.0f)
+			{
+				EmitFrameBox(LO.L - 2.0f, LO.R + 2.0f, -(FY + 1.5f), (FY + 1.5f), LO.B, LO.B + FT);
+			}
 		}
 	}
 
@@ -445,7 +657,11 @@ void AWorldCreationWallActor::RebuildMesh()
 	EmitEndCap(-HalfLen, StartMiterOffset, NormalLeft);
 	EmitEndCap(HalfLen, EndMiterOffset, NormalRight);
 
-	Builder.ApplyToComponent(WallProcMesh, bCreatePhysicsCollision);
+	Builder.ApplyToComponent(WallProcMesh, bCreatePhysicsCollision, 0, true);
+	if (!FrameBuilder.IsEmpty())
+	{
+		FrameBuilder.ApplyToComponent(WallProcMesh, false, 1, false);
+	}
 
 	// 配置简洁凸包碰撞（支持物理模拟且门洞可自由通行）
 	WallProcMesh->ClearCollisionConvexMeshes();
@@ -470,6 +686,12 @@ void AWorldCreationWallActor::RebuildMesh()
 		MatToUse = UMaterial::GetDefaultMaterial(EMaterialDomain::MD_Surface);
 	}
 	WallProcMesh->SetMaterial(0, MatToUse);
+
+	if (!FrameBuilder.IsEmpty())
+	{
+		UMaterialInterface* FrameMatToUse = WallParams.FrameMaterial.Get() ? WallParams.FrameMaterial.Get() : MatToUse;
+		WallProcMesh->SetMaterial(1, FrameMatToUse);
+	}
 }
 
 #if WITH_EDITOR

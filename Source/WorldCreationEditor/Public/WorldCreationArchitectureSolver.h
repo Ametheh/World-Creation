@@ -9,6 +9,7 @@ class AActor;
 class UWorld;
 class UMaterialInterface;
 class AWorldCreationFloorActor;
+class AWorldCreationRailingActor;
 
 /**
  * 从闭合墙体拓扑中提取出的单个房间轮廓
@@ -83,5 +84,22 @@ public:
 		UWorld* World,
 		AActor* StairOrRampActor,
 		float MarginCm = 15.0f,
+		FString* OutStatusMsg = nullptr);
+
+	/** 沿选中的楼梯或坡道自动生成左右两侧斜向护栏 */
+	static TArray<AWorldCreationRailingActor*> GenerateRailingsForStairOrRamp(
+		UWorld* World,
+		AActor* StairOrRampActor,
+		float RailingHeight = 105.0f,
+		UMaterialInterface* RailingMaterial = nullptr,
+		FString* OutStatusMsg = nullptr);
+
+	/** 沿选中的楼板外边缘或楼梯井洞口边缘自动生成护栏（自动跳过已有墙体/护栏覆盖的边） */
+	static TArray<AWorldCreationRailingActor*> GenerateRailingsForFloor(
+		UWorld* World,
+		AWorldCreationFloorActor* FloorActor,
+		float RailingHeight = 105.0f,
+		UMaterialInterface* RailingMaterial = nullptr,
+		bool bOnlyHoles = false,
 		FString* OutStatusMsg = nullptr);
 };
