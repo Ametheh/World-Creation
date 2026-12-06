@@ -4,6 +4,38 @@
 
 ---
 
+## [v1.3.0] - 2026-12-06
+
+本次更新聚焦 **新建筑构件补全（屋顶 + 全形态楼梯）与工程管线 / AI 数据底座升级**，并已通过 UE 5.9 `UnrealEditor` / `UnrealGame Development` / `UnrealGame Shipping` 全目标实机编译验证，100% 保持旧 `.umap` 关卡向后兼容与 `CanContainContent: false` 仓库洁净度。
+
+### 屋顶系统与墙体山墙无缝联动（1.3-A）
+- **全新程序化屋顶构件（`AWorldCreationRoofActor`）与屋顶绘制工具（`RoofTool` + `RoofTool.svg`）**
+  - 支持 **单坡（`Shed`）/ 双坡人字顶（`Gable`）/ 四坡顶（`Hip`）/ 平顶女儿墙（`FlatParapet`）** 四种屋顶形态。
+  - 支持坡度角或固定脊高、屋脊偏移、朝向角（含 `±90°` 旋转）、挑檐宽度、屋面厚度、女儿墙高/厚，以及屋面与檐口/底板双材质槽和凸包碰撞。
+  - 支持**矩形拉框**与**任意多边形点选**两种绘制模式，自动吸附墙顶端点与实时预览屋脊线。
+- **墙体斜顶 / 双坡山墙支持与无缝贴合求解器**
+  - `FWallParameters` 新增 `EWallTopProfile`（`Flat` / `Sloped` / `GablePeak`）及 `EndHeight`、`PeakOffsetRatio`、`PeakHeight`（默认 `Flat`，旧关卡零影响）。
+  - `FWorldCreationArchitectureSolver` 新增 `GenerateRoofsFromClosedWalls`（闭合墙体一键生屋顶）与 `FitWallsToRoof`（解析求交计算屋顶底面高度与屋脊跨点，一键将下方墙体自动贴合屋顶坡面，彻底消除山墙三角缝）。
+
+### 全形态进阶楼梯系统（1.3-B）
+- **四形态楼梯 + 双结构底板样式（`AWorldCreationStairActor` / `StairTool`）**
+  - 新增 `EWorldCreationStairShape`：**直跑（`Straight`）/ L 型转角带平台（`LShape`）/ U 型双跑折返（`UShape`）/ 旋转楼梯（`Spiral`）**。
+  - 新增 `EWorldCreationStairStyle`：**实心落地（`Solid`）/ 悬挑折板（`OpenSlab`，厚度可调）**。
+  - 升级全形态平滑斜坡/螺旋斜坡凸包碰撞与休息平台盒体碰撞，角色上下楼无台阶卡顿。
+- **拓扑联动同步升级（`FWorldCreationArchitectureSolver`）**
+  - `CutStairwellHoleForActor` 升级为按楼梯真实 2D 形态轮廓（L 型 6 边形、U 型包围矩形、旋转楼梯 16 边形外接圆）精准挖楼梯井洞口。
+  - `GenerateRailingsForStairOrRamp` 升级为沿 L/U 型双跑+平台或旋转楼梯外缘自动批量生成多段首尾衔接的 3D 连续护栏。
+
+### 分组烘焙管线与统一 JSON / EditorSubsystem 底座（1.3-C）
+- **分组烘焙与 Nanite / 碰撞模式支持（`FWorldCreationMeshBaker`）**
+  - `FWorldCreationBakeOptions` 新增 `EWorldCreationBakeGrouping`（`SingleMerged` / `ByFloor` / `ByActorType` / `ByFloorAndType`）、`bEnableNanite` 开关与 `EWorldCreationBakeCollisionMode`（简单凸包 / 复杂网格精确碰撞 / 无碰撞），全面涵盖屋顶在内的全部 7 类建筑构件。
+- **统一 JSON 蓝图协议（`WorldCreationBlueprintSchema`）与 `UWorldCreationSubsystem`（`UEditorSubsystem`）**
+  - 定义版本化 JSON 协议（`schemaVersion: "1.3"`），完整覆盖全部 7 类 Runtime Actor 参数与材质软路径。
+  - `SelectTool` Slate 面板新增 **Prefab 模板库**（「保存为模板 (.json)」、「导入白盒模板 (.json)」）与 **一键白盒关卡体检**（自动检测超坡度楼梯/坡道、门洞越界、悬空起步楼梯与退化几何体并输出结构化 JSON 诊断报告）。
+  - 所有原子化创建、拓扑求解、分组烘焙、JSON 导入导出与体检接口均通过 `UFUNCTION(BlueprintCallable)` 暴露，天然支持 UE **Python API**、Editor Utility Widget 与后续 AI/MCP 自动白盒生成管线。
+
+---
+
 ## [v1.2.0] - 2026-12-06
 
 本次更新聚焦 **高频白盒建模效率与现有工具深度打磨**，补齐墙体三绘制模式（含参数化弧形墙）、内外双面材质、门窗占位、视口框选、复制/阵列与整层复制、World Outliner 自动归档、配置持久化、参考图两点校准与纯代码白盒刻度材质生成器，并通过 UE 5.9 `UnrealEditor` / `UnrealGame Development` / `UnrealGame Shipping` 全目标实机编译验证。
