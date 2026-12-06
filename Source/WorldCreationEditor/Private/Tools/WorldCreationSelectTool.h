@@ -62,6 +62,12 @@ public:
 	UPROPERTY()
 	bool bHasRailingSelected = false;
 
+	UPROPERTY()
+	bool bHasAnySelected = false;
+
+	UPROPERTY()
+	bool bSelectedWallIsCurved = false;
+
 	// === 基础交互设置 ===
 	UPROPERTY(EditAnywhere, Category = "交互与吸附", meta = (DisplayName = "显示共享锚点"))
 	bool bShowAnchors = true;
@@ -106,6 +112,18 @@ public:
 	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "边框凸出深度 (cm)", EditCondition = "bDoorMode && bOpeningGenerateFrame", EditConditionHides, UIMin = "0", UIMax = "15"))
 	int32 OpeningFrameDepthOffset = 3;
 
+	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "占位填充", EditCondition = "bDoorMode", EditConditionHides))
+	EWallOpeningFillType OpeningFillType = EWallOpeningFillType::None;
+
+	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "门扇开启角", EditCondition = "bDoorMode && OpeningFillType == EWallOpeningFillType::DoorLeaf", EditConditionHides, UIMin = "0", UIMax = "135"))
+	int32 OpeningDoorOpenAngle = 45;
+
+	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "翻转开门朝向", EditCondition = "bDoorMode && OpeningFillType == EWallOpeningFillType::DoorLeaf", EditConditionHides))
+	bool bOpeningFlipDoorSwing = false;
+
+	UPROPERTY(EditAnywhere, Category = "门洞模式", meta = (DisplayName = "占位体碰撞", EditCondition = "bDoorMode && OpeningFillType != EWallOpeningFillType::None", EditConditionHides))
+	bool bOpeningFillHasCollision = false;
+
 	// === 墙体参数（仅选中墙体时显示，多选时批量生效） ===
 	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "墙体高度", EditCondition = "bHasWallSelected", EditConditionHides, UIMin = "10", UIMax = "1000"))
 	int32 WallHeight = 300;
@@ -113,13 +131,31 @@ public:
 	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "墙体厚度", EditCondition = "bHasWallSelected", EditConditionHides, UIMin = "1", UIMax = "500"))
 	int32 WallThickness = 20;
 
-	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "墙体材质", EditCondition = "bHasWallSelected", EditConditionHides))
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "默认墙体材质", EditCondition = "bHasWallSelected", EditConditionHides))
 	TObjectPtr<UMaterialInterface> WallMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "外墙面材质 (+Y)", EditCondition = "bHasWallSelected", EditConditionHides))
+	TObjectPtr<UMaterialInterface> WallOuterMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "内墙面材质 (-Y)", EditCondition = "bHasWallSelected", EditConditionHides))
+	TObjectPtr<UMaterialInterface> WallInnerMaterial = nullptr;
 
 	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "门窗框材质", EditCondition = "bHasWallSelected", EditConditionHides))
 	TObjectPtr<UMaterialInterface> WallFrameMaterial = nullptr;
 
-	UPROPERTY(VisibleAnywhere, Category = "选中墙体", meta = (DisplayName = "墙体长度 (cm)", EditCondition = "bHasWallSelected", EditConditionHides))
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "门扇/玻璃材质", EditCondition = "bHasWallSelected", EditConditionHides))
+	TObjectPtr<UMaterialInterface> WallLeafMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "启用弧形墙", EditCondition = "bHasWallSelected", EditConditionHides))
+	bool bWallIsCurved = false;
+
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "弧高偏移 (cm)", EditCondition = "bHasWallSelected && bWallIsCurved", EditConditionHides, UIMin = "-1000", UIMax = "1000"))
+	int32 WallCurveArcOffset = 0;
+
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "弧形分段数", EditCondition = "bHasWallSelected && bWallIsCurved", EditConditionHides, UIMin = "4", UIMax = "64"))
+	int32 WallArcSegments = 16;
+
+	UPROPERTY(VisibleAnywhere, Category = "选中墙体", meta = (DisplayName = "墙体长度/弧长 (cm)", EditCondition = "bHasWallSelected", EditConditionHides))
 	float WallLength = 0.0f;
 
 	// === 选中楼梯参数 ===
@@ -199,6 +235,19 @@ public:
 	UPROPERTY(EditAnywhere, Category = "选中护栏", meta = (DisplayName = "护栏材质", EditCondition = "bHasRailingSelected", EditConditionHides))
 	TObjectPtr<UMaterialInterface> RailingMaterial = nullptr;
 
+	// === 阵列复制参数 ===
+	UPROPERTY(EditAnywhere, Category = "阵列复制", meta = (DisplayName = "副本数量", EditCondition = "bHasAnySelected", EditConditionHides, UIMin = "1", UIMax = "50"))
+	int32 ArrayCopyCount = 3;
+
+	UPROPERTY(EditAnywhere, Category = "阵列复制", meta = (DisplayName = "步进偏移 X (cm)", EditCondition = "bHasAnySelected", EditConditionHides))
+	int32 ArrayOffsetX = 200;
+
+	UPROPERTY(EditAnywhere, Category = "阵列复制", meta = (DisplayName = "步进偏移 Y (cm)", EditCondition = "bHasAnySelected", EditConditionHides))
+	int32 ArrayOffsetY = 0;
+
+	UPROPERTY(EditAnywhere, Category = "阵列复制", meta = (DisplayName = "步进偏移 Z (cm)", EditCondition = "bHasAnySelected", EditConditionHides))
+	int32 ArrayOffsetZ = 0;
+
 	// === 信息 ===
 	UPROPERTY(VisibleAnywhere, Category = "信息", meta = (DisplayName = "选中构件"))
 	FString SelectedBuildName = TEXT("无");
@@ -241,6 +290,7 @@ public:
 	virtual void Setup() override;
 	virtual void Shutdown(EToolShutdownType ShutdownType) override;
 	virtual void Render(IToolsContextRenderAPI* RenderAPI) override;
+	virtual void DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI) override;
 	virtual void OnPropertyModified(UObject* PropertySet, FProperty* Property) override;
 
 	virtual FInputRayHit CanBeginClickDragSequence(const FInputDeviceRay& PressPos) override;
@@ -253,13 +303,18 @@ public:
 	bool DeleteSelected();
 	void ClearSelection();
 	void SelectAllOnActiveFloor();
+	void SelectByTypeOnActiveFloor(EBuildActorType TargetType);
+	bool DuplicateSelected(const FVector& Offset = FVector(50.0f, 50.0f, 0.0f));
+	int32 ArrayDuplicateSelected();
+	bool FlipSelectedWallsFacing();
 	void HandleBackspaceAction();
 	void ApplyOpeningPreset(
 		int32 Width,
 		int32 Height,
 		int32 ZOffset,
 		EWallOpeningShape Shape = EWallOpeningShape::Rectangle,
-		bool bGenerateFrame = false);
+		bool bGenerateFrame = false,
+		EWallOpeningFillType FillType = EWallOpeningFillType::None);
 	bool DeleteSelectedOpening();
 	bool BakeSelectedToStaticMesh(bool bReplaceOriginal);
 	bool BakeAllToStaticMesh(bool bReplaceOriginal);
@@ -273,6 +328,7 @@ public:
 
 	bool HasSelection() const { return SelectedActors.Num() > 0; }
 	int32 GetSelectionCount() const { return SelectedActors.Num(); }
+	bool HasSelectedWall() const { return Properties && Properties->bHasWallSelected; }
 	bool IsDoorModeEnabled() const;
 	bool HasSelectedOpening() const;
 	bool HasSelectedFloorVertex() const;
@@ -304,6 +360,12 @@ protected:
 
 	/** 检查是否点击到选中楼板的顶点或边中点（用于插入/拖拽楼板顶点） */
 	bool TryBeginFloorVertexInteraction(const FVector& HitPos);
+
+	/** 计算世界点沿墙体（直线或弧形）的距离 */
+	float ComputePosAlongWall(const AWorldCreationWallActor* Wall, const FVector& WorldPos) const;
+
+	/** 执行视口 2D 框选命中检测 */
+	void CommitBoxSelection();
 
 protected:
 	UPROPERTY()
@@ -364,6 +426,13 @@ protected:
 	float PreviewOpeningPos = 0.0f;
 	TWeakObjectPtr<AWorldCreationWallActor> PreviewOpeningWall;
 	bool bIsDraggingOpening = false;
+
+	// 视口 2D 框选状态
+	bool bIsBoxSelecting = false;
+	FVector2D BoxStartScreenPos = FVector2D::ZeroVector;
+	FVector2D BoxCurrentScreenPos = FVector2D::ZeroVector;
+	bool bBoxAddMode = false;
+	bool bBoxSubtractMode = false;
 
 	// Transform Gizmo
 	UPROPERTY()

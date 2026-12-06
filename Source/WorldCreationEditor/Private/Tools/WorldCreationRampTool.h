@@ -89,6 +89,7 @@ public:
 	virtual void OnTerminateDragSequence() override;
 
 	void CancelDrawing();
+	void FitToActiveStoryHeight();
 
 protected:
 	FInputRayHit FindRayHit(const FRay& WorldRay, FVector& HitPos);

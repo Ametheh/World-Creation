@@ -5,6 +5,7 @@
 #include "Tools/UEdMode.h"
 #include "WorldCreationWallActor.h"
 #include "WorldCreationBlockActor.h"
+#include "WorldCreationEditorSettings.h"
 #include "WorldCreationEditorMode.generated.h"
 
 class IToolsContextRenderAPI;
@@ -46,9 +47,12 @@ public:
 	bool bShowWorkPlaneGrid = true;     // 在视口绘制当前楼层虚拟参考网格
 	bool bIsolateActiveFloor = false;   // 仅显示当前楼层
 	bool bHideUpperFloors = false;      // 隐藏高于当前楼层的构件（剖切视角）
+	bool bAutoOrganizeOutliner = true;  // 自动按 WorldCreation/<楼层>/<类型> 归档 Outliner 目录
+	bool bAutoApplyWhiteboxPalette = false; // 自动为新建构件套用白盒刻度材质方案
 
 	float GetActiveWorkPlaneZ() const { return static_cast<float>(ActiveFloorLevel) * StoryHeight; }
 	FString GetActiveFloorDisplayName() const;
+	static FString GetFloorDisplayName(int32 FloorLevel);
 	void SetActiveFloorLevel(int32 NewLevel);
 	void StepFloorLevel(int32 Delta);
 	void SetStoryHeight(float NewHeight);
@@ -56,6 +60,29 @@ public:
 	void SetHideUpperFloors(bool bHideUpper);
 	void ApplyFloorVisibilityFilter();
 	void RestoreAllActorVisibility();
+
+	/** 整层一键复制（FloorDelta = +1 复制到上层，-1 复制到下层），返回新生成构件数量 */
+	int32 DuplicateActiveFloor(int32 FloorDelta, bool bSwitchToTargetFloor = true);
+
+	/** 克隆任意 WorldCreation 建筑构件（供 Ctrl+D、阵列与整层复制复用） */
+	static AActor* CloneBuildActor(
+		UWorld* World,
+		AActor* SourceActor,
+		const FVector& Offset,
+		int32 TargetFloorLevel,
+		const UWorldCreationEditorMode* Mode = nullptr);
+
+	/** World Outliner 目录自动归档 */
+	static FName ComputeActorFolderPath(const AActor* Actor);
+	void AssignWorldCreationFolder(AActor* Actor) const;
+	int32 OrganizeAllOutlinerFolders();
+
+	/** 配置持久化（EditorPerProjectUserSettings） */
+	void LoadSettingsFromConfig();
+	void SaveSettingsToConfig();
+
+	/** 一键生成并应用白盒刻度材质包到默认槽位（可选同步到当前关卡无材质构件） */
+	bool GenerateAndApplyWhiteboxMaterialPalette(bool bApplyToExistingLevel, FString* OutStatusMsg = nullptr);
 
 	/** 在视口渲染当前工作平面参考网格（供各交互工具 Render() 调用） */
 	void RenderWorkPlaneGrid(IToolsContextRenderAPI* RenderAPI) const;
@@ -68,12 +95,20 @@ public:
 	void HandleCancelAction();
 	void HandleUndoLastStepAction();
 	void HandleDeleteAction();
+	void HandleDuplicateAction();
 
 	// 持久化的墙体参数
+	int32 SavedWallDrawMode = 0;
+	bool SavedWallRectAutoFloor = true;
+	int32 SavedWallArcSegments = 16;
 	int32 SavedWallHeight = 300;
 	int32 SavedWallThickness = 20;
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> SavedWallMaterial = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedWallOuterMaterial = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedWallInnerMaterial = nullptr;
 	int32 SavedCloseThreshold = 50;
 	bool SavedEnableAngleSnap = false;
 	int32 SavedSnapAngle = 15;
@@ -94,6 +129,10 @@ public:
 	bool SavedSelectOpeningGenerateFrame = false;
 	int32 SavedSelectOpeningFrameThickness = 6;
 	int32 SavedSelectOpeningFrameDepthOffset = 3;
+	EWallOpeningFillType SavedSelectOpeningFillType = EWallOpeningFillType::None;
+	int32 SavedSelectOpeningDoorOpenAngle = 45;
+	bool SavedSelectOpeningFlipDoorSwing = false;
+	bool SavedSelectOpeningFillHasCollision = false;
 
 	// 持久化的楼板工具参数
 	int32 SavedFloorThickness = 20;
@@ -105,14 +144,16 @@ public:
 	bool SavedFloorSnapToWallTops = true;
 	int32 SavedFloorSnapThreshold = 30;
 
-	// 持久化的参考图参数
+	// 持久化的参考图参数（含按楼层绑定）
 	FString SavedReferenceImagePath;
 	bool SavedShowReferenceImage = false;
 	int32 SavedReferenceImageScale = 500;
 	int32 SavedReferenceImageOpacity = 100;
 	int32 SavedReferenceImageOffsetX = 0;
 	int32 SavedReferenceImageOffsetY = 0;
+	float SavedReferenceImageYaw = 0.0f;
 	int32 SavedReferenceImageHeight = 0;
+	TMap<int32, FWorldCreationFloorPlanBinding> ReferenceFloorBindings;
 
 	// 持久化的楼梯工具参数
 	int32 SavedStairWidth = 120;

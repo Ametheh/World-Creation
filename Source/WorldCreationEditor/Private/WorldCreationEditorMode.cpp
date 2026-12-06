@@ -4,6 +4,7 @@
 #include "WorldCreationEditorModeToolkit.h"
 #include "WorldCreationEditorModeCommands.h"
 #include "WorldCreationStyle.h"
+#include "WorldCreationMaterialFactory.h"
 
 // UE 5.7+ moved this header to Tools/ subfolder
 #include "Tools/EdModeInteractiveToolsContext.h"
@@ -14,6 +15,7 @@
 #include "SceneManagement.h"
 #include "EngineUtils.h"
 #include "Modules/ModuleManager.h"
+#include "ScopedTransaction.h"
 
 #include "WorldCreationWallActor.h"
 #include "WorldCreationFloorActor.h"
@@ -67,6 +69,8 @@ void UWorldCreationEditorMode::Enter()
 {
 	UEdMode::Enter();
 
+	LoadSettingsFromConfig();
+
 	// 注册 Transform Gizmo 上下文对象，供 SelectTool 等工具创建 CombinedTransformGizmo。
 	// 参考 ModelingToolsEditorMode：不在 Exit() 中注销，避免与其他共享 ToolsContext 的模式切换时相互破坏。
 	if (UInteractiveToolsContext* ToolsContext = GetInteractiveToolsContext())
@@ -114,6 +118,7 @@ void UWorldCreationEditorMode::Enter()
 
 void UWorldCreationEditorMode::Exit()
 {
+	SaveSettingsToConfig();
 	RestoreAllActorVisibility();
 	UEdMode::Exit();
 }
@@ -158,6 +163,10 @@ void UWorldCreationEditorMode::BindCommands()
 	CommandList->MapAction(
 		Commands.DeleteAction,
 		FExecuteAction::CreateUObject(this, &UWorldCreationEditorMode::HandleDeleteAction));
+
+	CommandList->MapAction(
+		Commands.DuplicateAction,
+		FExecuteAction::CreateUObject(this, &UWorldCreationEditorMode::HandleDuplicateAction));
 }
 
 EEditAction::Type UWorldCreationEditorMode::GetActionEditDelete()
@@ -194,13 +203,18 @@ TMap<FName, TArray<TSharedPtr<FUICommandInfo>>> UWorldCreationEditorMode::GetMod
 
 // ===== 多层工作平面与楼层管理 =====
 
+FString UWorldCreationEditorMode::GetFloorDisplayName(int32 FloorLevel)
+{
+	if (FloorLevel >= 0)
+	{
+		return FString::Printf(TEXT("%dF"), FloorLevel + 1);
+	}
+	return FString::Printf(TEXT("B%d"), -FloorLevel);
+}
+
 FString UWorldCreationEditorMode::GetActiveFloorDisplayName() const
 {
-	if (ActiveFloorLevel >= 0)
-	{
-		return FString::Printf(TEXT("%dF"), ActiveFloorLevel + 1);
-	}
-	return FString::Printf(TEXT("B%d"), -ActiveFloorLevel);
+	return GetFloorDisplayName(ActiveFloorLevel);
 }
 
 void UWorldCreationEditorMode::SetActiveFloorLevel(int32 NewLevel)
@@ -211,9 +225,14 @@ void UWorldCreationEditorMode::SetActiveFloorLevel(int32 NewLevel)
 
 	if (UInteractiveToolManager* ToolMgr = GetToolManager())
 	{
-		if (UWorldCreationFloorTool* FloorTool = Cast<UWorldCreationFloorTool>(ToolMgr->GetActiveTool(EToolSide::Left)))
+		UInteractiveTool* ActiveTool = ToolMgr->GetActiveTool(EToolSide::Left);
+		if (UWorldCreationFloorTool* FloorTool = Cast<UWorldCreationFloorTool>(ActiveTool))
 		{
 			FloorTool->SyncHeightFromWorkPlane();
+		}
+		else if (UWorldCreationReferenceTool* RefTool = Cast<UWorldCreationReferenceTool>(ActiveTool))
+		{
+			RefTool->SyncActiveFloorBinding();
 		}
 	}
 }
@@ -227,6 +246,7 @@ void UWorldCreationEditorMode::SetStoryHeight(float NewHeight)
 {
 	StoryHeight = FMath::Clamp(NewHeight, 50.0f, 2000.0f);
 	SavedFloorHeight = FMath::RoundToInt(GetActiveWorkPlaneZ());
+	SaveSettingsToConfig();
 	if (UInteractiveToolManager* ToolMgr = GetToolManager())
 	{
 		if (UWorldCreationFloorTool* FloorTool = Cast<UWorldCreationFloorTool>(ToolMgr->GetActiveTool(EToolSide::Left)))
@@ -449,6 +469,10 @@ void UWorldCreationEditorMode::HandleCancelAction()
 	{
 		RailingTool->CancelDrawing();
 	}
+	else if (UWorldCreationReferenceTool* RefTool = Cast<UWorldCreationReferenceTool>(ActiveTool))
+	{
+		RefTool->CancelCalibration();
+	}
 	else if (UWorldCreationSelectTool* SelectTool = Cast<UWorldCreationSelectTool>(ActiveTool))
 	{
 		SelectTool->ClearSelection();
@@ -488,6 +512,520 @@ void UWorldCreationEditorMode::HandleDeleteAction()
 	{
 		SelectTool->DeleteSelected();
 	}
+}
+
+void UWorldCreationEditorMode::HandleDuplicateAction()
+{
+	UInteractiveToolManager* ToolMgr = GetToolManager();
+	if (!ToolMgr) return;
+
+	if (UWorldCreationSelectTool* SelectTool = Cast<UWorldCreationSelectTool>(ToolMgr->GetActiveTool(EToolSide::Left)))
+	{
+		SelectTool->DuplicateSelected(FVector(50.0f, 50.0f, 0.0f));
+	}
+}
+
+// ===== Outliner 自动按楼层/类型归档 =====
+
+FName UWorldCreationEditorMode::ComputeActorFolderPath(const AActor* Actor)
+{
+	bool bIsBuild = false;
+	const int32 FloorLvl = GetActorFloorLevel(Actor, bIsBuild);
+	if (!bIsBuild)
+	{
+		return NAME_None;
+	}
+
+	const FString FloorStr = GetFloorDisplayName(FloorLvl);
+	FString CategoryStr = TEXT("Misc");
+	if (Actor->IsA<AWorldCreationWallActor>()) CategoryStr = TEXT("Walls");
+	else if (Actor->IsA<AWorldCreationFloorActor>()) CategoryStr = TEXT("Floors");
+	else if (Actor->IsA<AWorldCreationStairActor>()) CategoryStr = TEXT("Stairs");
+	else if (Actor->IsA<AWorldCreationRampActor>()) CategoryStr = TEXT("Ramps");
+	else if (Actor->IsA<AWorldCreationBlockActor>()) CategoryStr = TEXT("Blocks");
+	else if (Actor->IsA<AWorldCreationRailingActor>()) CategoryStr = TEXT("Railings");
+
+	return FName(*FString::Printf(TEXT("WorldCreation/%s/%s"), *FloorStr, *CategoryStr));
+}
+
+void UWorldCreationEditorMode::AssignWorldCreationFolder(AActor* Actor) const
+{
+	if (!bAutoOrganizeOutliner || !Actor || !IsValid(Actor) || Actor->HasAnyFlags(RF_Transient))
+	{
+		return;
+	}
+	const FName Folder = ComputeActorFolderPath(Actor);
+	if (!Folder.IsNone())
+	{
+		Actor->SetFolderPath(Folder);
+	}
+}
+
+int32 UWorldCreationEditorMode::OrganizeAllOutlinerFolders()
+{
+	UWorld* World = GetWorld();
+	if (!World) return 0;
+
+	FScopedTransaction Transaction(LOCTEXT("OrganizeOutlinerFoldersTx", "按楼层与类型整理 WorldCreation 目录"));
+	int32 Count = 0;
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		AActor* Actor = *It;
+		if (!Actor || !IsValid(Actor) || Actor->HasAnyFlags(RF_Transient)) continue;
+		const FName Folder = ComputeActorFolderPath(Actor);
+		if (!Folder.IsNone())
+		{
+			Actor->Modify();
+			Actor->SetFolderPath(Folder);
+			++Count;
+		}
+	}
+	return Count;
+}
+
+// ===== 通用构件克隆与整层复制 =====
+
+AActor* UWorldCreationEditorMode::CloneBuildActor(
+	UWorld* World,
+	AActor* SourceActor,
+	const FVector& Offset,
+	int32 TargetFloorLevel,
+	const UWorldCreationEditorMode* Mode)
+{
+	if (!World || !SourceActor || !IsValid(SourceActor))
+	{
+		return nullptr;
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.ObjectFlags = RF_Transactional;
+
+	AActor* Cloned = nullptr;
+	const FString BaseLabel = SourceActor->GetActorLabel();
+
+	if (const AWorldCreationWallActor* SrcWall = Cast<AWorldCreationWallActor>(SourceActor))
+	{
+		FWallParameters P = SrcWall->GetWallParameters();
+		P.StartPoint += Offset;
+		P.EndPoint += Offset;
+		P.FloorLevel = TargetFloorLevel;
+		if (AWorldCreationWallActor* NewWall = World->SpawnActor<AWorldCreationWallActor>(
+			AWorldCreationWallActor::StaticClass(), FTransform((P.StartPoint + P.EndPoint) * 0.5f), SpawnParams))
+		{
+			NewWall->Modify();
+			NewWall->SetWallParameters(P);
+			for (const FWallOpening& Op : SrcWall->GetOpenings())
+			{
+				NewWall->AddOpening(Op);
+			}
+			NewWall->SetActorLabel(BaseLabel + TEXT("_Copy"));
+			Cloned = NewWall;
+		}
+	}
+	else if (const AWorldCreationFloorActor* SrcFloor = Cast<AWorldCreationFloorActor>(SourceActor))
+	{
+		FFloorParameters P = SrcFloor->GetFloorParameters();
+		P.Height += Offset.Z;
+		P.FloorLevel = TargetFloorLevel;
+
+		TArray<FVector> NewVerts = SrcFloor->GetVertices();
+		for (FVector& V : NewVerts) { V += Offset; }
+
+		if (AWorldCreationFloorActor* NewFloor = World->SpawnActor<AWorldCreationFloorActor>(
+			AWorldCreationFloorActor::StaticClass(), FTransform(SrcFloor->GetFloorCenter() + Offset), SpawnParams))
+		{
+			NewFloor->Modify();
+			NewFloor->SetFloorParameters(P);
+			NewFloor->SetVertices(NewVerts);
+			for (const FFloorHole& Hole : SrcFloor->GetHoles())
+			{
+				TArray<FVector> HoleVerts = Hole.Vertices;
+				for (FVector& HV : HoleVerts) { HV += Offset; }
+				NewFloor->AddHole(HoleVerts);
+			}
+			NewFloor->SetActorLabel(BaseLabel + TEXT("_Copy"));
+			Cloned = NewFloor;
+		}
+	}
+	else if (const AWorldCreationStairActor* SrcStair = Cast<AWorldCreationStairActor>(SourceActor))
+	{
+		FStairParameters P = SrcStair->GetStairParameters();
+		P.StartPoint += Offset;
+		P.EndPoint += Offset;
+		P.FloorLevel = TargetFloorLevel;
+		if (AWorldCreationStairActor* NewStair = World->SpawnActor<AWorldCreationStairActor>(
+			AWorldCreationStairActor::StaticClass(), FTransform((P.StartPoint + P.EndPoint) * 0.5f), SpawnParams))
+		{
+			NewStair->Modify();
+			NewStair->SetStairParameters(P);
+			NewStair->SetActorLabel(BaseLabel + TEXT("_Copy"));
+			Cloned = NewStair;
+		}
+	}
+	else if (const AWorldCreationRampActor* SrcRamp = Cast<AWorldCreationRampActor>(SourceActor))
+	{
+		FRampParameters P = SrcRamp->GetRampParameters();
+		P.StartPoint += Offset;
+		P.EndPoint += Offset;
+		P.FloorLevel = TargetFloorLevel;
+		if (AWorldCreationRampActor* NewRamp = World->SpawnActor<AWorldCreationRampActor>(
+			AWorldCreationRampActor::StaticClass(), FTransform((P.StartPoint + P.EndPoint) * 0.5f), SpawnParams))
+		{
+			NewRamp->Modify();
+			NewRamp->SetRampParameters(P);
+			NewRamp->SetActorLabel(BaseLabel + TEXT("_Copy"));
+			Cloned = NewRamp;
+		}
+	}
+	else if (const AWorldCreationBlockActor* SrcBlock = Cast<AWorldCreationBlockActor>(SourceActor))
+	{
+		FBlockParameters P = SrcBlock->GetBlockParameters();
+		P.Location += Offset;
+		P.FloorLevel = TargetFloorLevel;
+		if (AWorldCreationBlockActor* NewBlock = World->SpawnActor<AWorldCreationBlockActor>(
+			AWorldCreationBlockActor::StaticClass(), FTransform(P.Location), SpawnParams))
+		{
+			NewBlock->Modify();
+			NewBlock->SetBlockParameters(P);
+			NewBlock->SetActorLabel(BaseLabel + TEXT("_Copy"));
+			Cloned = NewBlock;
+		}
+	}
+	else if (const AWorldCreationRailingActor* SrcRailing = Cast<AWorldCreationRailingActor>(SourceActor))
+	{
+		FRailingParameters P = SrcRailing->GetRailingParameters();
+		P.StartPoint += Offset;
+		P.EndPoint += Offset;
+		P.FloorLevel = TargetFloorLevel;
+		if (AWorldCreationRailingActor* NewRailing = World->SpawnActor<AWorldCreationRailingActor>(
+			AWorldCreationRailingActor::StaticClass(), FTransform((P.StartPoint + P.EndPoint) * 0.5f), SpawnParams))
+		{
+			NewRailing->Modify();
+			NewRailing->SetRailingParameters(P);
+			NewRailing->SetActorLabel(BaseLabel + TEXT("_Copy"));
+			Cloned = NewRailing;
+		}
+	}
+
+	if (Cloned && Mode)
+	{
+		Mode->AssignWorldCreationFolder(Cloned);
+	}
+	return Cloned;
+}
+
+int32 UWorldCreationEditorMode::DuplicateActiveFloor(int32 FloorDelta, bool bSwitchToTargetFloor)
+{
+	UWorld* World = GetWorld();
+	if (!World || FloorDelta == 0) return 0;
+
+	const int32 SourceFloor = ActiveFloorLevel;
+	const int32 TargetFloor = FMath::Clamp(ActiveFloorLevel + FloorDelta, -10, 50);
+	if (TargetFloor == SourceFloor) return 0;
+
+	TArray<AActor*> FloorActors;
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		AActor* Actor = *It;
+		if (!Actor || !IsValid(Actor) || Actor->HasAnyFlags(RF_Transient)) continue;
+		bool bIsBuild = false;
+		if (GetActorFloorLevel(Actor, bIsBuild) == SourceFloor && bIsBuild)
+		{
+			FloorActors.Add(Actor);
+		}
+	}
+	if (FloorActors.Num() == 0)
+	{
+		return 0;
+	}
+
+	const FVector ZOffset(0.0f, 0.0f, static_cast<float>(TargetFloor - SourceFloor) * StoryHeight);
+	FScopedTransaction Transaction(LOCTEXT("DuplicateFloorTransaction", "整层复制建筑构件"));
+
+	TArray<AWorldCreationWallActor*> NewWalls;
+	int32 ClonedCount = 0;
+	for (AActor* Src : FloorActors)
+	{
+		if (AActor* Cloned = CloneBuildActor(World, Src, ZOffset, TargetFloor, this))
+		{
+			++ClonedCount;
+			if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Cloned))
+			{
+				NewWalls.Add(W);
+			}
+		}
+	}
+
+	for (AWorldCreationWallActor* W : NewWalls)
+	{
+		AWorldCreationWallActor::UpdateWallAndNeighbors(W, World);
+	}
+
+	if (bSwitchToTargetFloor && ClonedCount > 0)
+	{
+		SetActiveFloorLevel(TargetFloor);
+	}
+	else
+	{
+		ApplyFloorVisibilityFilter();
+	}
+
+	return ClonedCount;
+}
+
+// ===== 配置持久化 =====
+
+void UWorldCreationEditorMode::LoadSettingsFromConfig()
+{
+	const UWorldCreationEditorSettings* Settings = GetDefault<UWorldCreationEditorSettings>();
+	if (!Settings) return;
+
+	StoryHeight = FMath::Clamp(Settings->StoryHeight, 50.0f, 2000.0f);
+	bLockToWorkPlane = Settings->bLockToWorkPlane;
+	bShowWorkPlaneGrid = Settings->bShowWorkPlaneGrid;
+	bAutoOrganizeOutliner = Settings->bAutoOrganizeOutliner;
+	bAutoApplyWhiteboxPalette = Settings->bAutoApplyWhiteboxPalette;
+
+	SavedWallDrawMode = Settings->WallDrawMode;
+	SavedWallRectAutoFloor = Settings->bWallRectAutoFloor;
+	SavedWallArcSegments = Settings->WallArcSegments;
+	SavedWallHeight = Settings->WallHeight;
+	SavedWallThickness = Settings->WallThickness;
+	SavedCloseThreshold = Settings->WallCloseThreshold;
+	SavedEnableAngleSnap = Settings->bWallAngleSnap;
+	SavedSnapAngle = Settings->WallSnapAngle;
+	SavedEnableLengthSnap = Settings->bWallLengthSnap;
+	SavedSnapLength = Settings->WallSnapLength;
+	SavedShowAnchors = Settings->bWallShowAnchors;
+
+	SavedSelectShowAnchors = Settings->bSelectShowAnchors;
+	SavedSelectEnableLengthSnap = Settings->bSelectLengthSnap;
+	SavedSelectSnapLength = Settings->SelectSnapLength;
+	SavedSelectOpeningWidth = Settings->OpeningWidth;
+	SavedSelectOpeningHeight = Settings->OpeningHeight;
+	SavedSelectOpeningZOffset = Settings->OpeningZOffset;
+	SavedSelectOpeningShape = Settings->OpeningShape;
+	SavedSelectOpeningArchSegments = Settings->OpeningArchSegments;
+	SavedSelectOpeningGenerateFrame = Settings->bOpeningGenerateFrame;
+	SavedSelectOpeningFrameThickness = Settings->OpeningFrameThickness;
+	SavedSelectOpeningFrameDepthOffset = Settings->OpeningFrameDepthOffset;
+	SavedSelectOpeningFillType = Settings->OpeningFillType;
+	SavedSelectOpeningDoorOpenAngle = Settings->OpeningDoorOpenAngle;
+	SavedSelectOpeningFlipDoorSwing = Settings->bOpeningFlipDoorSwing;
+	SavedSelectOpeningFillHasCollision = Settings->bOpeningFillHasCollision;
+
+	SavedFloorThickness = Settings->FloorThickness;
+	SavedFloorGridSnap = Settings->bFloorGridSnap;
+	SavedFloorGridSize = Settings->FloorGridSize;
+	SavedFloorSnapToWallTops = Settings->bFloorSnapToWallTops;
+	SavedFloorSnapThreshold = Settings->FloorSnapThreshold;
+
+	SavedStairWidth = Settings->StairWidth;
+	SavedStairHeight = Settings->StairHeight;
+	SavedStepCount = Settings->StairStepCount;
+	SavedRampWidth = Settings->RampWidth;
+	SavedRampStartHeight = Settings->RampStartHeight;
+	SavedRampEndHeight = Settings->RampEndHeight;
+
+	SavedBlockShape = Settings->BlockShape;
+	SavedBlockAutoFitStoryHeight = Settings->bBlockAutoFitStoryHeight;
+	SavedBlockWidth = Settings->BlockWidth;
+	SavedBlockDepth = Settings->BlockDepth;
+	SavedBlockHeight = Settings->BlockHeight;
+	SavedBlockZOffset = Settings->BlockZOffset;
+	SavedBlockCylinderSides = Settings->BlockCylinderSides;
+
+	SavedRailingHeight = Settings->RailingHeight;
+	SavedRailingPostSpacing = Settings->RailingPostSpacing;
+	SavedRailingHandrailWidth = Settings->RailingHandrailWidth;
+	SavedRailingPostSize = Settings->RailingPostSize;
+	SavedRailingMiddleRail = Settings->bRailingMiddleRail;
+	SavedRailingBottomRail = Settings->bRailingBottomRail;
+
+	auto LoadMatPath = [](const FSoftObjectPath& Path) -> UMaterialInterface*
+	{
+		return Path.IsValid() ? Cast<UMaterialInterface>(Path.TryLoad()) : nullptr;
+	};
+	SavedWallMaterial = LoadMatPath(Settings->WallMaterialPath);
+	SavedWallOuterMaterial = LoadMatPath(Settings->WallOuterMaterialPath);
+	SavedWallInnerMaterial = LoadMatPath(Settings->WallInnerMaterialPath);
+	SavedFloorMaterial = LoadMatPath(Settings->FloorMaterialPath);
+	SavedStairMaterial = LoadMatPath(Settings->StairMaterialPath);
+	SavedRampMaterial = LoadMatPath(Settings->RampMaterialPath);
+	SavedBlockMaterial = LoadMatPath(Settings->BlockMaterialPath);
+	SavedRailingMaterial = LoadMatPath(Settings->RailingMaterialPath);
+
+	ReferenceFloorBindings = Settings->ReferenceFloorBindings;
+}
+
+void UWorldCreationEditorMode::SaveSettingsToConfig()
+{
+	UWorldCreationEditorSettings* Settings = GetMutableDefault<UWorldCreationEditorSettings>();
+	if (!Settings) return;
+
+	Settings->StoryHeight = StoryHeight;
+	Settings->bLockToWorkPlane = bLockToWorkPlane;
+	Settings->bShowWorkPlaneGrid = bShowWorkPlaneGrid;
+	Settings->bAutoOrganizeOutliner = bAutoOrganizeOutliner;
+	Settings->bAutoApplyWhiteboxPalette = bAutoApplyWhiteboxPalette;
+
+	Settings->WallDrawMode = SavedWallDrawMode;
+	Settings->bWallRectAutoFloor = SavedWallRectAutoFloor;
+	Settings->WallArcSegments = SavedWallArcSegments;
+	Settings->WallHeight = SavedWallHeight;
+	Settings->WallThickness = SavedWallThickness;
+	Settings->WallCloseThreshold = SavedCloseThreshold;
+	Settings->bWallAngleSnap = SavedEnableAngleSnap;
+	Settings->WallSnapAngle = SavedSnapAngle;
+	Settings->bWallLengthSnap = SavedEnableLengthSnap;
+	Settings->WallSnapLength = SavedSnapLength;
+	Settings->bWallShowAnchors = SavedShowAnchors;
+
+	Settings->bSelectShowAnchors = SavedSelectShowAnchors;
+	Settings->bSelectLengthSnap = SavedSelectEnableLengthSnap;
+	Settings->SelectSnapLength = SavedSelectSnapLength;
+	Settings->OpeningWidth = SavedSelectOpeningWidth;
+	Settings->OpeningHeight = SavedSelectOpeningHeight;
+	Settings->OpeningZOffset = SavedSelectOpeningZOffset;
+	Settings->OpeningShape = SavedSelectOpeningShape;
+	Settings->OpeningArchSegments = SavedSelectOpeningArchSegments;
+	Settings->bOpeningGenerateFrame = SavedSelectOpeningGenerateFrame;
+	Settings->OpeningFrameThickness = SavedSelectOpeningFrameThickness;
+	Settings->OpeningFrameDepthOffset = SavedSelectOpeningFrameDepthOffset;
+	Settings->OpeningFillType = SavedSelectOpeningFillType;
+	Settings->OpeningDoorOpenAngle = SavedSelectOpeningDoorOpenAngle;
+	Settings->bOpeningFlipDoorSwing = SavedSelectOpeningFlipDoorSwing;
+	Settings->bOpeningFillHasCollision = SavedSelectOpeningFillHasCollision;
+
+	Settings->FloorThickness = SavedFloorThickness;
+	Settings->bFloorGridSnap = SavedFloorGridSnap;
+	Settings->FloorGridSize = SavedFloorGridSize;
+	Settings->bFloorSnapToWallTops = SavedFloorSnapToWallTops;
+	Settings->FloorSnapThreshold = SavedFloorSnapThreshold;
+
+	Settings->StairWidth = SavedStairWidth;
+	Settings->StairHeight = SavedStairHeight;
+	Settings->StairStepCount = SavedStepCount;
+	Settings->RampWidth = SavedRampWidth;
+	Settings->RampStartHeight = SavedRampStartHeight;
+	Settings->RampEndHeight = SavedRampEndHeight;
+
+	Settings->BlockShape = SavedBlockShape;
+	Settings->bBlockAutoFitStoryHeight = SavedBlockAutoFitStoryHeight;
+	Settings->BlockWidth = SavedBlockWidth;
+	Settings->BlockDepth = SavedBlockDepth;
+	Settings->BlockHeight = SavedBlockHeight;
+	Settings->BlockZOffset = SavedBlockZOffset;
+	Settings->BlockCylinderSides = SavedBlockCylinderSides;
+
+	Settings->RailingHeight = SavedRailingHeight;
+	Settings->RailingPostSpacing = SavedRailingPostSpacing;
+	Settings->RailingHandrailWidth = SavedRailingHandrailWidth;
+	Settings->RailingPostSize = SavedRailingPostSize;
+	Settings->bRailingMiddleRail = SavedRailingMiddleRail;
+	Settings->bRailingBottomRail = SavedRailingBottomRail;
+
+	Settings->WallMaterialPath = FSoftObjectPath(SavedWallMaterial.Get());
+	Settings->WallOuterMaterialPath = FSoftObjectPath(SavedWallOuterMaterial.Get());
+	Settings->WallInnerMaterialPath = FSoftObjectPath(SavedWallInnerMaterial.Get());
+	Settings->FloorMaterialPath = FSoftObjectPath(SavedFloorMaterial.Get());
+	Settings->StairMaterialPath = FSoftObjectPath(SavedStairMaterial.Get());
+	Settings->RampMaterialPath = FSoftObjectPath(SavedRampMaterial.Get());
+	Settings->BlockMaterialPath = FSoftObjectPath(SavedBlockMaterial.Get());
+	Settings->RailingMaterialPath = FSoftObjectPath(SavedRailingMaterial.Get());
+
+	Settings->ReferenceFloorBindings = ReferenceFloorBindings;
+	Settings->SaveConfig();
+}
+
+bool UWorldCreationEditorMode::GenerateAndApplyWhiteboxMaterialPalette(bool bApplyToExistingLevel, FString* OutStatusMsg)
+{
+	FWorldCreationMaterialPalette Palette;
+	if (!FWorldCreationMaterialFactory::EnsureWhiteboxPalette(Palette, OutStatusMsg))
+	{
+		return false;
+	}
+
+	bAutoApplyWhiteboxPalette = true;
+	SavedWallMaterial = Palette.Wall;
+	SavedWallOuterMaterial = Palette.WallOuter;
+	SavedWallInnerMaterial = Palette.Wall;
+	SavedFloorMaterial = Palette.Floor;
+	SavedStairMaterial = Palette.StairRamp;
+	SavedRampMaterial = Palette.StairRamp;
+	SavedBlockMaterial = Palette.CoverBlock;
+	SavedRailingMaterial = Palette.Railing;
+	SaveSettingsToConfig();
+
+	if (bApplyToExistingLevel && GetWorld())
+	{
+		FScopedTransaction Transaction(LOCTEXT("ApplyWhiteboxPaletteTx", "为关卡构件应用白盒刻度材质"));
+		int32 Updated = 0;
+		for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+		{
+			AActor* Act = *It;
+			if (!Act || !IsValid(Act) || Act->HasAnyFlags(RF_Transient)) continue;
+
+			if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Act))
+			{
+				FWallParameters P = W->GetWallParameters();
+				W->Modify();
+				P.WallMaterial = Palette.Wall;
+				P.OuterMaterial = Palette.WallOuter;
+				P.InnerMaterial = Palette.Wall;
+				P.FrameMaterial = Palette.Frame;
+				P.LeafMaterial = Palette.Glass;
+				W->SetWallParameters(P);
+				++Updated;
+			}
+			else if (AWorldCreationFloorActor* F = Cast<AWorldCreationFloorActor>(Act))
+			{
+				FFloorParameters P = F->GetFloorParameters();
+				F->Modify();
+				P.FloorMaterial = Palette.Floor;
+				F->SetFloorParameters(P);
+				++Updated;
+			}
+			else if (AWorldCreationStairActor* S = Cast<AWorldCreationStairActor>(Act))
+			{
+				FStairParameters P = S->GetStairParameters();
+				S->Modify();
+				P.StairMaterial = Palette.StairRamp;
+				S->SetStairParameters(P);
+				++Updated;
+			}
+			else if (AWorldCreationRampActor* R = Cast<AWorldCreationRampActor>(Act))
+			{
+				FRampParameters P = R->GetRampParameters();
+				R->Modify();
+				P.RampMaterial = Palette.StairRamp;
+				R->SetRampParameters(P);
+				++Updated;
+			}
+			else if (AWorldCreationBlockActor* B = Cast<AWorldCreationBlockActor>(Act))
+			{
+				FBlockParameters P = B->GetBlockParameters();
+				B->Modify();
+				P.BlockMaterial = Palette.CoverBlock;
+				B->SetBlockParameters(P);
+				++Updated;
+			}
+			else if (AWorldCreationRailingActor* Rl = Cast<AWorldCreationRailingActor>(Act))
+			{
+				FRailingParameters P = Rl->GetRailingParameters();
+				Rl->Modify();
+				P.RailingMaterial = Palette.Railing;
+				Rl->SetRailingParameters(P);
+				++Updated;
+			}
+		}
+		if (OutStatusMsg)
+		{
+			*OutStatusMsg = FString::Printf(TEXT("已生成白盒刻度材质包并同步套用到关卡中 %d 个构件"), Updated);
+		}
+	}
+	return true;
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -32,6 +32,7 @@ public:
 	TSharedPtr<FUICommandInfo> CancelAction;    // Esc：取消绘制或取消选中
 	TSharedPtr<FUICommandInfo> UndoLastStep;    // Backspace：回退上一个点/段或删顶点
 	TSharedPtr<FUICommandInfo> DeleteAction;    // Delete：删除选中构件/门洞
+	TSharedPtr<FUICommandInfo> DuplicateAction; // Ctrl+D：复制选中构件
 
 protected:
 	TMap<FName, TArray<TSharedPtr<FUICommandInfo>>> Commands;

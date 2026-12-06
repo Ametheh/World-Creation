@@ -36,7 +36,8 @@ public class WorldCreationEditor : ModuleRules
 				"StaticMeshDescription",
 				"AssetRegistry",
 				"AssetTools",
-				"Projects"
+				"Projects",
+				"DeveloperSettings"
 			}
 		);
 	}

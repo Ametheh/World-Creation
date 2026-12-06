@@ -33,6 +33,12 @@ public:
 	/** 设置Z高度 */
 	void SetHeight(float InHeight);
 
+	/** 设置绕 Z 轴旋转角（度） */
+	void SetYaw(float InYaw);
+
+	/** 获取当前加载文件路径 */
+	const FString& GetLoadedFilePath() const { return LoadedFilePath; }
+
 	/** 获取当前加载的纹理 */
 	class UTexture2D* GetTexture() const { return ImageTexture; }
 
@@ -65,6 +71,7 @@ protected:
 	float CurrentScaleCm = 500.0f;
 	float CurrentOpacity = 1.0f;
 	float CurrentHeight = 0.0f;
+	float CurrentYaw = 0.0f;
 	FVector2D CurrentPosition = FVector2D::ZeroVector;
 	FString LoadedFilePath;
 };

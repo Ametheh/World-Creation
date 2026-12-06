@@ -354,6 +354,7 @@ void UWorldCreationRailingTool::SpawnRailingSegment(const FVector& P0, const FVe
 		Params.FloorLevel = ParentMode ? ParentMode->ActiveFloorLevel : 0;
 
 		NewRailing->SetRailingParameters(Params);
+		if (ParentMode) ParentMode->AssignWorldCreationFolder(NewRailing);
 
 		Properties->RailingCount++;
 		NewRailing->SetActorLabel(FString::Printf(TEXT("Railing_%d"), Properties->RailingCount));

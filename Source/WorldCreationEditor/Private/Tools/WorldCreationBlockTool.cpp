@@ -434,6 +434,7 @@ void UWorldCreationBlockTool::SpawnBlock(const FBlockParameters& Params)
 			NewBlock->SetActorLabel(FString::Printf(TEXT("%s_%d"), *Prefix, Properties->PlacedCount));
 			Properties->StatusText = FString::Printf(TEXT("已放置 %s (%.0f×%.0f×%.0f cm)"), *NewBlock->GetActorLabel(), Params.Width, Params.Depth, Params.Height);
 		}
+		if (ParentMode) ParentMode->AssignWorldCreationFolder(NewBlock);
 		RefreshAnchorsFromWorld();
 	}
 }

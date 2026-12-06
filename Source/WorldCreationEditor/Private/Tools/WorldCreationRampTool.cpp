@@ -282,8 +282,21 @@ void UWorldCreationRampTool::OnPropertyModified(UObject* PropertySet, FProperty*
 			ParentMode->SavedRampEnableLengthSnap = Properties->bEnableLengthSnap;
 			ParentMode->SavedRampSnapLength = Properties->SnapLength;
 			ParentMode->SavedRampShowAnchors = Properties->bShowAnchors;
+			ParentMode->SaveSettingsToConfig();
 		}
 	}
+}
+
+void UWorldCreationRampTool::FitToActiveStoryHeight()
+{
+	if (!Properties || !ParentMode) return;
+	const int32 StoryH = FMath::Clamp(FMath::RoundToInt(ParentMode->StoryHeight), 20, 2000);
+	Properties->StartHeight = 0;
+	Properties->EndHeight = StoryH;
+	ParentMode->SavedRampStartHeight = 0;
+	ParentMode->SavedRampEndHeight = StoryH;
+	ParentMode->SaveSettingsToConfig();
+	Properties->StatusText = FString::Printf(TEXT("坡道已匹配当前层高（0 -> %d cm）"), StoryH);
 }
 
 void UWorldCreationRampTool::SpawnRampActor()
@@ -313,6 +326,7 @@ void UWorldCreationRampTool::SpawnRampActor()
 		NewRamp->Modify();
 		NewRamp->SetRampParameters(Params);
 		NewRamp->SetActorLabel(FString::Printf(TEXT("Ramp_%d"), SpawnedRamps.Num()));
+		if (ParentMode) ParentMode->AssignWorldCreationFolder(NewRamp);
 		SpawnedRamps.Add(NewRamp);
 		Properties->RampCount = SpawnedRamps.Num();
 
@@ -464,7 +478,10 @@ void UWorldCreationRampTool::Render(IToolsContextRenderAPI* RenderAPI)
 
 	FVector Dir = (EndPoint - StartPoint).GetSafeNormal2D();
 	FVector Right = FVector::CrossProduct(FVector::UpVector, Dir) * (Properties->RampWidth * 0.5f);
-	FColor RampColor(255, 200, 100);
+	const float DeltaZ = FMath::Abs(static_cast<float>(Properties->EndHeight - Properties->StartHeight));
+	const float SlopeDeg = FMath::RadiansToDegrees(FMath::Atan2(DeltaZ, Len));
+	const bool bTooSteep = (SlopeDeg > 44.7f);
+	const FColor RampColor = bTooSteep ? FColor(255, 70, 70) : FColor(255, 200, 100);
 
 	// 绘制预览线框
 	FVector V0 = StartPoint - Right;
@@ -494,15 +511,21 @@ void UWorldCreationRampTool::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* Re
 {
 	if (!bIsDrawing || !Canvas) return;
 
-	float Len = FVector::Dist2D(StartPoint, EndPoint);
+	const float Len = FVector::Dist2D(StartPoint, EndPoint);
 	if (Len < 1.0f) return;
 
-	FString LenText = FString::Printf(TEXT("长度: %.0f cm"), Len);
-	FString HText = FString::Printf(TEXT("起始高度: %d / 终止高度: %d"), Properties->StartHeight, Properties->EndHeight);
+	const float DeltaZ = FMath::Abs(static_cast<float>(Properties->EndHeight - Properties->StartHeight));
+	const float SlopeDeg = FMath::RadiansToDegrees(FMath::Atan2(DeltaZ, Len));
+	const bool bTooSteep = (SlopeDeg > 44.7f);
+
+	const FString Line1 = FString::Printf(TEXT("水平长: %.0f cm | 坡度: %.1f°%s"),
+		Len, SlopeDeg, bTooSteep ? TEXT(" [超过 UE 44.7° 最大可行走坡度!]") : TEXT(" [可正常行走]"));
+	const FString Line2 = FString::Printf(TEXT("起始高度: %d cm -> 终止高度: %d cm（高差 %.0f cm）"),
+		Properties->StartHeight, Properties->EndHeight, DeltaZ);
 
 	UFont* Fnt = GEngine->GetSmallFont();
-	Canvas->DrawShadowedString(20.0f, 60.0f, *LenText, Fnt, FLinearColor::White);
-	Canvas->DrawShadowedString(20.0f, 80.0f, *HText, Fnt, FLinearColor::White);
+	Canvas->DrawShadowedString(20.0f, 60.0f, *Line1, Fnt, bTooSteep ? FLinearColor(1.0f, 0.3f, 0.25f) : FLinearColor(0.45f, 1.0f, 0.55f));
+	Canvas->DrawShadowedString(20.0f, 80.0f, *Line2, Fnt, FLinearColor::White);
 }
 
 #undef LOCTEXT_NAMESPACE

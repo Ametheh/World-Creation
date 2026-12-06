@@ -27,6 +27,10 @@
 #include "ScopedTransaction.h"
 #include "Engine/Engine.h"
 #include "SceneManagement.h"
+#include "CanvasTypes.h"
+#include "CanvasItem.h"
+#include "LevelEditorViewport.h"
+#include "SceneView.h"
 
 #define LOCTEXT_NAMESPACE "WorldCreationSelectTool"
 
@@ -54,8 +58,12 @@ UWorldCreationSelectToolProperties::UWorldCreationSelectToolProperties()
 	bHasFloorSelected = false;
 	bHasBlockSelected = false;
 	bHasRailingSelected = false;
+	bHasAnySelected = false;
+	bSelectedWallIsCurved = false;
 
-	WallHeight = 300; WallThickness = 20; WallMaterial = nullptr; WallFrameMaterial = nullptr;
+	WallHeight = 300; WallThickness = 20; WallMaterial = nullptr;
+	WallOuterMaterial = nullptr; WallInnerMaterial = nullptr; WallFrameMaterial = nullptr; WallLeafMaterial = nullptr;
+	bWallIsCurved = false; WallCurveArcOffset = 0; WallArcSegments = 16;
 	FloorThickness = 20; FloorHeight = 0; FloorMaterial = nullptr;
 	bShowAnchors = true; CloseThreshold = 50;
 	bEnableLengthSnap = false; SnapLength = 100;
@@ -64,8 +72,11 @@ UWorldCreationSelectToolProperties::UWorldCreationSelectToolProperties()
 	OpeningArchSegments = 12;
 	OpeningWidth = 90; OpeningHeight = 210; OpeningZOffset = 0;
 	bOpeningGenerateFrame = false; OpeningFrameThickness = 6; OpeningFrameDepthOffset = 3;
+	OpeningFillType = EWallOpeningFillType::None;
+	OpeningDoorOpenAngle = 45; bOpeningFlipDoorSwing = false; bOpeningFillHasCollision = false;
+	ArrayCopyCount = 3; ArrayOffsetX = 200; ArrayOffsetY = 0; ArrayOffsetZ = 0;
 	WallLength = 0.0f; SelectedBuildName = TEXT("无"); SelectedCount = 0;
-	StatusText = TEXT("点击选中（Shift 多选 / Delete 删除 / Ctrl+Z 撤回）");
+	StatusText = TEXT("点击/拖框选中（Shift 加选 / Ctrl+D 复制 / Delete 删除 / Ctrl+Z 撤回）");
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -160,13 +171,10 @@ void UWorldCreationSelectTool::Setup()
 				FInputRayHit WallHit = FindWallHit(DevicePos.WorldRay, HitWall);
 				if (WallHit.bHit && HitWall)
 				{
-					const FVector WallDir = HitWall->GetWallDirection();
-					const float WallLen = HitWall->GetWallLength();
-					const float HalfLen = WallLen * 0.5f;
-					const FVector LocalHit = HitPos - HitWall->GetActorLocation();
-					const float ProjDist = FVector::DotProduct(LocalHit, WallDir);
-					float StartDist = ProjDist + HalfLen;
-					StartDist = FMath::Clamp(StartDist, static_cast<float>(Properties->OpeningWidth) * 0.5f, WallLen - static_cast<float>(Properties->OpeningWidth) * 0.5f);
+					const float WallArcLen = HitWall->GetWallArcLength();
+					float StartDist = ComputePosAlongWall(HitWall, HitPos);
+					const float HalfOpW = static_cast<float>(Properties->OpeningWidth) * 0.5f;
+					StartDist = FMath::Clamp(StartDist, HalfOpW, FMath::Max(HalfOpW, WallArcLen - HalfOpW));
 					PreviewOpeningPos = StartDist;
 					PreviewOpeningWall = HitWall;
 					bHasPreviewOpening = true;
@@ -208,6 +216,10 @@ void UWorldCreationSelectTool::Setup()
 		Properties->bOpeningGenerateFrame = ParentMode->SavedSelectOpeningGenerateFrame;
 		Properties->OpeningFrameThickness = ParentMode->SavedSelectOpeningFrameThickness;
 		Properties->OpeningFrameDepthOffset = ParentMode->SavedSelectOpeningFrameDepthOffset;
+		Properties->OpeningFillType = ParentMode->SavedSelectOpeningFillType;
+		Properties->OpeningDoorOpenAngle = ParentMode->SavedSelectOpeningDoorOpenAngle;
+		Properties->bOpeningFlipDoorSwing = ParentMode->SavedSelectOpeningFlipDoorSwing;
+		Properties->bOpeningFillHasCollision = ParentMode->SavedSelectOpeningFillHasCollision;
 	}
 
 	DeselectAll();
@@ -481,6 +493,8 @@ void UWorldCreationSelectTool::UpdateSelectionState()
 		Properties->bHasFloorSelected = bHasFloor;
 		Properties->bHasBlockSelected = bHasBlock;
 		Properties->bHasRailingSelected = bHasRailing;
+		Properties->bHasAnySelected = SelectedActors.Num() > 0;
+		Properties->bSelectedWallIsCurved = (SelectedWall != nullptr && SelectedWall->IsCurvedWall());
 		Properties->SelectedCount = SelectedActors.Num();
 
 		if (SelectedActors.Num() == 0)
@@ -515,8 +529,14 @@ void UWorldCreationSelectTool::SyncParamsFromSelectedActor()
 		Properties->WallHeight = FMath::RoundToInt(P.Height);
 		Properties->WallThickness = FMath::RoundToInt(P.Thickness);
 		Properties->WallMaterial = P.WallMaterial;
+		Properties->WallOuterMaterial = P.OuterMaterial;
+		Properties->WallInnerMaterial = P.InnerMaterial;
 		Properties->WallFrameMaterial = P.FrameMaterial;
-		Properties->WallLength = FVector::Dist2D(P.StartPoint, P.EndPoint);
+		Properties->WallLeafMaterial = P.LeafMaterial;
+		Properties->bWallIsCurved = P.bIsCurved;
+		Properties->WallCurveArcOffset = FMath::RoundToInt(P.CurveArcOffset);
+		Properties->WallArcSegments = P.ArcSegments;
+		Properties->WallLength = SelectedWall->GetWallArcLength();
 	}
 	if (SelectedStair && IsValid(SelectedStair))
 	{
@@ -779,12 +799,8 @@ void UWorldCreationSelectTool::OnClickPress(const FInputDeviceRay& PressPos)
 		FInputRayHit WallHit = FindWallHit(PressPos.WorldRay, HitWall);
 		if (WallHit.bHit && HitWall)
 		{
-			const FVector WallDir = HitWall->GetWallDirection();
-			const float WallLen = HitWall->GetWallLength();
-			const float HalfLen = WallLen * 0.5f;
-			const FVector LocalHit = HitPos - HitWall->GetActorLocation();
-			const float ProjDist = FVector::DotProduct(LocalHit, WallDir);
-			const float HitPosAlongWall = ProjDist + HalfLen;
+			const float WallArcLen = HitWall->GetWallArcLength();
+			const float HitPosAlongWall = ComputePosAlongWall(HitWall, HitPos);
 
 			const TArray<FWallOpening>& Openings = HitWall->GetOpenings();
 			for (int32 i = 0; i < Openings.Num(); i++)
@@ -801,6 +817,10 @@ void UWorldCreationSelectTool::OnClickPress(const FInputDeviceRay& PressPos)
 					Properties->bOpeningGenerateFrame = Op.bGenerateFrame;
 					Properties->OpeningFrameThickness = FMath::RoundToInt(Op.FrameThickness);
 					Properties->OpeningFrameDepthOffset = FMath::RoundToInt(Op.FrameDepthOffset);
+					Properties->OpeningFillType = Op.FillType;
+					Properties->OpeningDoorOpenAngle = FMath::RoundToInt(Op.DoorOpenAngle);
+					Properties->bOpeningFlipDoorSwing = Op.bFlipDoorSwing;
+					Properties->bOpeningFillHasCollision = Op.bFillHasCollision;
 					Properties->StatusText = FString::Printf(TEXT("已选中门洞 #%d（%s）"), i, *HitWall->GetActorLabel());
 					SelectSingleActor(HitWall);
 
@@ -819,7 +839,8 @@ void UWorldCreationSelectTool::OnClickPress(const FInputDeviceRay& PressPos)
 			FScopedTransaction Transaction(LOCTEXT("AddOpeningTransaction", "创建墙体门洞"));
 			HitWall->Modify();
 
-			const float StartDist = FMath::Clamp(HitPosAlongWall, static_cast<float>(Properties->OpeningWidth) * 0.5f, WallLen - static_cast<float>(Properties->OpeningWidth) * 0.5f);
+			const float HalfOpW = static_cast<float>(Properties->OpeningWidth) * 0.5f;
+			const float StartDist = FMath::Clamp(HitPosAlongWall, HalfOpW, FMath::Max(HalfOpW, WallArcLen - HalfOpW));
 			FWallOpening NewOpening;
 			NewOpening.Position = StartDist;
 			NewOpening.Width = static_cast<float>(Properties->OpeningWidth);
@@ -830,6 +851,10 @@ void UWorldCreationSelectTool::OnClickPress(const FInputDeviceRay& PressPos)
 			NewOpening.bGenerateFrame = Properties->bOpeningGenerateFrame;
 			NewOpening.FrameThickness = static_cast<float>(Properties->OpeningFrameThickness);
 			NewOpening.FrameDepthOffset = static_cast<float>(Properties->OpeningFrameDepthOffset);
+			NewOpening.FillType = Properties->OpeningFillType;
+			NewOpening.DoorOpenAngle = static_cast<float>(Properties->OpeningDoorOpenAngle);
+			NewOpening.bFlipDoorSwing = Properties->bOpeningFlipDoorSwing;
+			NewOpening.bFillHasCollision = Properties->bOpeningFillHasCollision;
 			HitWall->AddOpening(NewOpening);
 			Properties->SelectedOpeningIndex = HitWall->GetOpenings().Num() - 1;
 			Properties->StatusText = FString::Printf(TEXT("已在 %.0f cm 处创建门洞"), StartDist);
@@ -871,6 +896,17 @@ void UWorldCreationSelectTool::OnClickPress(const FInputDeviceRay& PressPos)
 		return;
 	}
 
+	// 4. 点击空白处：启动视口 2D 框选（若仅轻点未拖动则在 Release 时取消选中）
+	if (PressPos.bHas2D)
+	{
+		bIsBoxSelecting = true;
+		BoxStartScreenPos = PressPos.ScreenPosition;
+		BoxCurrentScreenPos = PressPos.ScreenPosition;
+		bBoxAddMode = bShiftDown;
+		bBoxSubtractMode = FSlateApplication::IsInitialized() && FSlateApplication::Get().GetModifierKeys().IsAltDown();
+		return;
+	}
+
 	if (!bShiftDown)
 	{
 		DeselectAll();
@@ -879,6 +915,15 @@ void UWorldCreationSelectTool::OnClickPress(const FInputDeviceRay& PressPos)
 
 void UWorldCreationSelectTool::OnClickDrag(const FInputDeviceRay& DragPos)
 {
+	// 0. 视口框选拖拽
+	if (bIsBoxSelecting)
+	{
+		if (DragPos.bHas2D)
+		{
+			BoxCurrentScreenPos = DragPos.ScreenPosition;
+		}
+		return;
+	}
 	// 1. 拖动单个楼板顶点
 	if (bIsDraggingFloorVertex && SelectedFloor && IsValid(SelectedFloor))
 	{
@@ -917,18 +962,14 @@ void UWorldCreationSelectTool::OnClickDrag(const FInputDeviceRay& DragPos)
 		FInputRayHit HitResult = FindRayHit(DragPos.WorldRay, HitPos);
 		if (!HitResult.bHit) return;
 
-		const FVector WallDir = SelectedWall->GetWallDirection();
-		const float WallLen = SelectedWall->GetWallLength();
-		const float HalfLen = WallLen * 0.5f;
-		const FVector LocalHit = HitPos - SelectedWall->GetActorLocation();
-		const float ProjDist = FVector::DotProduct(LocalHit, WallDir);
-		float PosAlongWall = ProjDist + HalfLen;
+		const float WallArcLen = SelectedWall->GetWallArcLength();
+		float PosAlongWall = ComputePosAlongWall(SelectedWall, HitPos);
 
 		const TArray<FWallOpening>& OpeningList = SelectedWall->GetOpenings();
 		if (!OpeningList.IsValidIndex(Properties->SelectedOpeningIndex)) return;
 		const FWallOpening& Current = OpeningList[Properties->SelectedOpeningIndex];
 		const float MinPos = Current.Width * 0.5f;
-		const float MaxPos = WallLen - Current.Width * 0.5f;
+		const float MaxPos = FMath::Max(MinPos, WallArcLen - Current.Width * 0.5f);
 		PosAlongWall = FMath::Clamp(PosAlongWall, MinPos, MaxPos);
 
 		if (Properties->bEnableLengthSnap)
@@ -1053,6 +1094,26 @@ void UWorldCreationSelectTool::OnClickDrag(const FInputDeviceRay& DragPos)
 
 void UWorldCreationSelectTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
 {
+	if (bIsBoxSelecting)
+	{
+		if (ReleasePos.bHas2D)
+		{
+			BoxCurrentScreenPos = ReleasePos.ScreenPosition;
+		}
+		bIsBoxSelecting = false;
+		if (FVector2D::Distance(BoxStartScreenPos, BoxCurrentScreenPos) < 6.0f)
+		{
+			if (!bBoxAddMode && !bBoxSubtractMode)
+			{
+				DeselectAll();
+			}
+		}
+		else
+		{
+			CommitBoxSelection();
+		}
+		return;
+	}
 	if (bIsDraggingFloorVertex)
 	{
 		bIsDraggingFloorVertex = false;
@@ -1197,6 +1258,297 @@ void UWorldCreationSelectTool::SelectAllOnActiveFloor()
 	}
 }
 
+void UWorldCreationSelectTool::SelectByTypeOnActiveFloor(EBuildActorType TargetType)
+{
+	if (!TargetWorld) return;
+
+	const int32 TargetFloor = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+	SelectedActors.Reset();
+
+	for (TActorIterator<AActor> It(TargetWorld); It; ++It)
+	{
+		AActor* Act = *It;
+		if (!Act || !IsValid(Act) || Act->HasAnyFlags(RF_Transient) || Act->IsTemporarilyHiddenInEditor())
+		{
+			continue;
+		}
+		bool bIsBuild = false;
+		const int32 FloorLvl = UWorldCreationEditorMode::GetActorFloorLevel(Act, bIsBuild);
+		if (!bIsBuild || FloorLvl != TargetFloor)
+		{
+			continue;
+		}
+
+		bool bMatch = false;
+		switch (TargetType)
+		{
+		case EBuildActorType::Wall:    bMatch = Act->IsA<AWorldCreationWallActor>(); break;
+		case EBuildActorType::Floor:   bMatch = Act->IsA<AWorldCreationFloorActor>(); break;
+		case EBuildActorType::Stair:   bMatch = Act->IsA<AWorldCreationStairActor>(); break;
+		case EBuildActorType::Ramp:    bMatch = Act->IsA<AWorldCreationRampActor>(); break;
+		case EBuildActorType::Block:   bMatch = Act->IsA<AWorldCreationBlockActor>(); break;
+		case EBuildActorType::Railing: bMatch = Act->IsA<AWorldCreationRailingActor>(); break;
+		default: break;
+		}
+
+		if (bMatch)
+		{
+			SelectedActors.Add(Act);
+		}
+	}
+
+	UpdateSelectionState();
+	if (Properties)
+	{
+		Properties->StatusText = FString::Printf(TEXT("已按类型选中当前楼层 %d 个构件"), SelectedActors.Num());
+	}
+}
+
+bool UWorldCreationSelectTool::DuplicateSelected(const FVector& Offset)
+{
+	if (!TargetWorld || SelectedActors.Num() == 0) return false;
+
+	FScopedTransaction Transaction(LOCTEXT("DuplicateSelectedBuildActorsTx", "复制选中建筑构件"));
+	TArray<AActor*> NewSelection;
+	TArray<AWorldCreationWallActor*> ClonedWalls;
+
+	for (const TObjectPtr<AActor>& Ptr : SelectedActors)
+	{
+		AActor* Src = Ptr.Get();
+		if (!Src || !IsValid(Src)) continue;
+
+		bool bIsBuild = false;
+		const int32 OrigFloor = UWorldCreationEditorMode::GetActorFloorLevel(Src, bIsBuild);
+		if (!bIsBuild) continue;
+
+		if (AActor* Cloned = UWorldCreationEditorMode::CloneBuildActor(TargetWorld, Src, Offset, OrigFloor, ParentMode))
+		{
+			NewSelection.Add(Cloned);
+			if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Cloned))
+			{
+				ClonedWalls.Add(W);
+			}
+		}
+	}
+
+	for (AWorldCreationWallActor* W : ClonedWalls)
+	{
+		AWorldCreationWallActor::UpdateWallAndNeighbors(W, TargetWorld);
+	}
+
+	if (NewSelection.Num() > 0)
+	{
+		SelectedActors.Reset();
+		for (AActor* A : NewSelection)
+		{
+			SelectedActors.Add(A);
+		}
+		UpdateSelectionState();
+		RefreshAnchors();
+		if (Properties)
+		{
+			Properties->StatusText = FString::Printf(TEXT("已复制 %d 个构件（可 Ctrl+Z 撤回）"), NewSelection.Num());
+		}
+		return true;
+	}
+	return false;
+}
+
+int32 UWorldCreationSelectTool::ArrayDuplicateSelected()
+{
+	if (!TargetWorld || !Properties || SelectedActors.Num() == 0) return 0;
+
+	const int32 Count = FMath::Clamp(Properties->ArrayCopyCount, 1, 50);
+	const FVector StepOffset(
+		static_cast<float>(Properties->ArrayOffsetX),
+		static_cast<float>(Properties->ArrayOffsetY),
+		static_cast<float>(Properties->ArrayOffsetZ));
+
+	if (StepOffset.IsNearlyZero(0.1f))
+	{
+		Properties->StatusText = TEXT("请先设置非零阵列步进偏移 X/Y/Z");
+		return 0;
+	}
+
+	FScopedTransaction Transaction(LOCTEXT("ArrayDuplicateBuildActorsTx", "线性阵列复制建筑构件"));
+	TArray<AActor*> Sources;
+	for (const TObjectPtr<AActor>& Ptr : SelectedActors)
+	{
+		if (AActor* Src = Ptr.Get(); Src && IsValid(Src))
+		{
+			Sources.Add(Src);
+		}
+	}
+
+	TArray<AActor*> AllCreated;
+	TArray<AWorldCreationWallActor*> ClonedWalls;
+	for (int32 Step = 1; Step <= Count; ++Step)
+	{
+		const FVector CurOffset = StepOffset * static_cast<float>(Step);
+		for (AActor* Src : Sources)
+		{
+			bool bIsBuild = false;
+			const int32 OrigFloor = UWorldCreationEditorMode::GetActorFloorLevel(Src, bIsBuild);
+			if (!bIsBuild) continue;
+
+			if (AActor* Cloned = UWorldCreationEditorMode::CloneBuildActor(TargetWorld, Src, CurOffset, OrigFloor, ParentMode))
+			{
+				AllCreated.Add(Cloned);
+				if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Cloned))
+				{
+					ClonedWalls.Add(W);
+				}
+			}
+		}
+	}
+
+	for (AWorldCreationWallActor* W : ClonedWalls)
+	{
+		AWorldCreationWallActor::UpdateWallAndNeighbors(W, TargetWorld);
+	}
+
+	if (AllCreated.Num() > 0)
+	{
+		SelectedActors.Reset();
+		for (AActor* A : AllCreated)
+		{
+			SelectedActors.Add(A);
+		}
+		UpdateSelectionState();
+		RefreshAnchors();
+		Properties->StatusText = FString::Printf(TEXT("已阵列生成 %d 份共 %d 个构件"), Count, AllCreated.Num());
+	}
+	return AllCreated.Num();
+}
+
+bool UWorldCreationSelectTool::FlipSelectedWallsFacing()
+{
+	if (!TargetWorld) return false;
+
+	TArray<AWorldCreationWallActor*> Walls;
+	for (const TObjectPtr<AActor>& Ptr : SelectedActors)
+	{
+		if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Ptr.Get()))
+		{
+			Walls.Add(W);
+		}
+	}
+	if (Walls.Num() == 0) return false;
+
+	FScopedTransaction Transaction(LOCTEXT("FlipWallsFacingTx", "翻转墙体内外朝向"));
+	for (AWorldCreationWallActor* W : Walls)
+	{
+		W->Modify();
+		W->FlipWallFacing();
+	}
+	SyncParamsFromSelectedActor();
+	if (Properties)
+	{
+		Properties->StatusText = FString::Printf(TEXT("已翻转 %d 面墙的内外朝向 (+Y/-Y 互换)"), Walls.Num());
+	}
+	return true;
+}
+
+float UWorldCreationSelectTool::ComputePosAlongWall(const AWorldCreationWallActor* Wall, const FVector& WorldPos) const
+{
+	if (!Wall) return 0.0f;
+
+	if (!Wall->IsCurvedWall())
+	{
+		const FVector WallDir = Wall->GetWallDirection();
+		const float HalfLen = Wall->GetWallLength() * 0.5f;
+		const FVector LocalHit = WorldPos - Wall->GetActorLocation();
+		return FVector::DotProduct(LocalHit, WallDir) + HalfLen;
+	}
+
+	const float TotalArc = Wall->GetWallArcLength();
+	const FTransform WallXform = Wall->GetActorTransform();
+	constexpr int32 Samples = 48;
+	float BestDistSq = FLT_MAX;
+	float BestArc = TotalArc * 0.5f;
+	for (int32 i = 0; i <= Samples; ++i)
+	{
+		const float S = TotalArc * (static_cast<float>(i) / static_cast<float>(Samples));
+		const FVector WorldPt = WallXform.TransformPosition(Wall->EvaluateLocalCenterline(S));
+		const float DSq = FVector::DistSquared2D(WorldPos, WorldPt);
+		if (DSq < BestDistSq)
+		{
+			BestDistSq = DSq;
+			BestArc = S;
+		}
+	}
+	return BestArc;
+}
+
+void UWorldCreationSelectTool::CommitBoxSelection()
+{
+	if (!TargetWorld || !GCurrentLevelEditingViewportClient || !GCurrentLevelEditingViewportClient->Viewport)
+	{
+		return;
+	}
+
+	FEditorViewportClient* ViewportClient = GCurrentLevelEditingViewportClient;
+	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(
+		ViewportClient->Viewport,
+		ViewportClient->GetScene(),
+		ViewportClient->EngineShowFlags));
+	FSceneView* SceneView = ViewportClient->CalcSceneView(&ViewFamily);
+	if (!SceneView) return;
+
+	const float MinX = FMath::Min(BoxStartScreenPos.X, BoxCurrentScreenPos.X);
+	const float MaxX = FMath::Max(BoxStartScreenPos.X, BoxCurrentScreenPos.X);
+	const float MinY = FMath::Min(BoxStartScreenPos.Y, BoxCurrentScreenPos.Y);
+	const float MaxY = FMath::Max(BoxStartScreenPos.Y, BoxCurrentScreenPos.Y);
+
+	if (!bBoxAddMode && !bBoxSubtractMode)
+	{
+		SelectedActors.Reset();
+	}
+
+	int32 HitCount = 0;
+	for (TActorIterator<AActor> It(TargetWorld); It; ++It)
+	{
+		AActor* Act = *It;
+		if (!Act || !IsValid(Act) || Act->HasAnyFlags(RF_Transient) || Act->IsTemporarilyHiddenInEditor())
+		{
+			continue;
+		}
+		if (FWorldCreationMeshBaker::GetBuildActorProceduralMesh(Act) == nullptr)
+		{
+			continue;
+		}
+
+		FVector TestPt = Act->GetActorLocation();
+		if (const AWorldCreationFloorActor* F = Cast<AWorldCreationFloorActor>(Act))
+		{
+			TestPt = F->GetFloorCenter();
+		}
+
+		FVector2D ScreenPos;
+		if (SceneView->WorldToPixel(TestPt, ScreenPos))
+		{
+			if (ScreenPos.X >= MinX && ScreenPos.X <= MaxX && ScreenPos.Y >= MinY && ScreenPos.Y <= MaxY)
+			{
+				++HitCount;
+				if (bBoxSubtractMode)
+				{
+					SelectedActors.Remove(Act);
+				}
+				else
+				{
+					SelectedActors.AddUnique(Act);
+				}
+			}
+		}
+	}
+
+	UpdateSelectionState();
+	if (Properties)
+	{
+		Properties->StatusText = FString::Printf(TEXT("框选完成：当前共选中 %d 个构件"), SelectedActors.Num());
+	}
+}
+
 void UWorldCreationSelectTool::HandleBackspaceAction()
 {
 	if (Properties && Properties->bDoorMode && HasSelectedOpening())
@@ -1233,7 +1585,8 @@ void UWorldCreationSelectTool::ApplyOpeningPreset(
 	int32 Height,
 	int32 ZOffset,
 	EWallOpeningShape Shape,
-	bool bGenerateFrame)
+	bool bGenerateFrame,
+	EWallOpeningFillType FillType)
 {
 	if (!Properties) return;
 
@@ -1243,6 +1596,7 @@ void UWorldCreationSelectTool::ApplyOpeningPreset(
 	Properties->OpeningZOffset = ZOffset;
 	Properties->OpeningShape = Shape;
 	Properties->bOpeningGenerateFrame = bGenerateFrame;
+	Properties->OpeningFillType = FillType;
 
 	if (ParentMode)
 	{
@@ -1252,6 +1606,8 @@ void UWorldCreationSelectTool::ApplyOpeningPreset(
 		ParentMode->SavedSelectOpeningZOffset = ZOffset;
 		ParentMode->SavedSelectOpeningShape = Shape;
 		ParentMode->SavedSelectOpeningGenerateFrame = bGenerateFrame;
+		ParentMode->SavedSelectOpeningFillType = FillType;
+		ParentMode->SaveSettingsToConfig();
 	}
 
 	if (SelectedWall && SelectedWall->GetOpenings().IsValidIndex(Properties->SelectedOpeningIndex))
@@ -1267,6 +1623,10 @@ void UWorldCreationSelectTool::ApplyOpeningPreset(
 		Updated.bGenerateFrame = bGenerateFrame;
 		Updated.FrameThickness = static_cast<float>(Properties->OpeningFrameThickness);
 		Updated.FrameDepthOffset = static_cast<float>(Properties->OpeningFrameDepthOffset);
+		Updated.FillType = FillType;
+		Updated.DoorOpenAngle = static_cast<float>(Properties->OpeningDoorOpenAngle);
+		Updated.bFlipDoorSwing = Properties->bOpeningFlipDoorSwing;
+		Updated.bFillHasCollision = Properties->bOpeningFillHasCollision;
 		SelectedWall->UpdateOpening(Properties->SelectedOpeningIndex, Updated);
 		Properties->StatusText = FString::Printf(TEXT("已应用预设 (%d×%d, 离地 %d) 到当前门洞"), Width, Height, ZOffset);
 	}
@@ -1622,26 +1982,39 @@ void UWorldCreationSelectTool::Render(IToolsContextRenderAPI* RenderAPI)
 
 	auto DrawOpeningWireframe = [PDI](AWorldCreationWallActor* Wall, const FWallOpening& Op, FColor C, float Tk)
 	{
-		const FVector WallDir = Wall->GetWallDirection();
-		const float WallLen = Wall->GetWallLength();
 		const float HalfT = Wall->GetWallParameters().Thickness * 0.5f;
-		const float HalfLen = WallLen * 0.5f;
-		const float Cx = Op.Position - HalfLen;
-		const FVector R = FVector::CrossProduct(FVector::UpVector, WallDir).GetSafeNormal();
 		const float HL = Op.Width * 0.5f;
 		const float H2 = Op.Height * 0.5f;
 		const float WallH2 = Wall->GetWallParameters().Height * 0.5f;
 		const float CenterZ = Op.ZOffset + H2 - WallH2;
-		const FVector O = Wall->GetActorLocation();
 
-		const FVector BL = O + WallDir * (Cx - HL) + R * HalfT + FVector(0, 0, CenterZ - H2);
-		const FVector BR = O + WallDir * (Cx + HL) + R * HalfT + FVector(0, 0, CenterZ - H2);
-		const FVector TL = O + WallDir * (Cx - HL) + R * HalfT + FVector(0, 0, CenterZ + H2);
-		const FVector TR = O + WallDir * (Cx + HL) + R * HalfT + FVector(0, 0, CenterZ + H2);
-		const FVector bBL = O + WallDir * (Cx - HL) - R * HalfT + FVector(0, 0, CenterZ - H2);
-		const FVector bBR = O + WallDir * (Cx + HL) - R * HalfT + FVector(0, 0, CenterZ - H2);
-		const FVector bTL = O + WallDir * (Cx - HL) - R * HalfT + FVector(0, 0, CenterZ + H2);
-		const FVector bTR = O + WallDir * (Cx + HL) - R * HalfT + FVector(0, 0, CenterZ + H2);
+		FVector CenterPos, WallDir, R;
+		if (Wall->IsCurvedWall())
+		{
+			FVector LocalTan, LocalNorm;
+			const FVector LocalPos = Wall->EvaluateLocalCenterline(Op.Position, &LocalTan, &LocalNorm);
+			const FTransform Xform = Wall->GetActorTransform();
+			CenterPos = Xform.TransformPosition(FVector(LocalPos.X, LocalPos.Y, CenterZ));
+			WallDir = Xform.TransformVectorNoScale(LocalTan).GetSafeNormal2D();
+			R = Xform.TransformVectorNoScale(LocalNorm).GetSafeNormal2D();
+		}
+		else
+		{
+			WallDir = Wall->GetWallDirection();
+			const float HalfLen = Wall->GetWallLength() * 0.5f;
+			const float Cx = Op.Position - HalfLen;
+			R = FVector::CrossProduct(FVector::UpVector, WallDir).GetSafeNormal();
+			CenterPos = Wall->GetActorLocation() + WallDir * Cx + FVector(0, 0, CenterZ);
+		}
+
+		const FVector BL = CenterPos - WallDir * HL + R * HalfT - FVector(0, 0, H2);
+		const FVector BR = CenterPos + WallDir * HL + R * HalfT - FVector(0, 0, H2);
+		const FVector TL = CenterPos - WallDir * HL + R * HalfT + FVector(0, 0, H2);
+		const FVector TR = CenterPos + WallDir * HL + R * HalfT + FVector(0, 0, H2);
+		const FVector bBL = CenterPos - WallDir * HL - R * HalfT - FVector(0, 0, H2);
+		const FVector bBR = CenterPos + WallDir * HL - R * HalfT - FVector(0, 0, H2);
+		const FVector bTL = CenterPos - WallDir * HL - R * HalfT + FVector(0, 0, H2);
+		const FVector bTR = CenterPos + WallDir * HL - R * HalfT + FVector(0, 0, H2);
 
 		PDI->DrawLine(BL, BR, C, SDPG_Foreground, Tk, 0, true);
 		PDI->DrawLine(BR, TR, C, SDPG_Foreground, Tk, 0, true);
@@ -1709,7 +2082,26 @@ void UWorldCreationSelectTool::Render(IToolsContextRenderAPI* RenderAPI)
 		if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Act))
 		{
 			const FWallParameters& P = W->GetWallParameters();
-			DrawHighlightBox(PDI, P.StartPoint, P.EndPoint, P.Thickness, 0, P.Height, Cyan);
+			if (W->IsCurvedWall())
+			{
+				TArray<FVector> Pts;
+				W->SampleCenterlinePoints(Pts);
+				const FVector UpVec(0, 0, P.Height);
+				for (int32 k = 0; k < Pts.Num() - 1; ++k)
+				{
+					PDI->DrawLine(Pts[k], Pts[k + 1], Cyan, SDPG_Foreground, 3.0f, 0.0f, true);
+					PDI->DrawLine(Pts[k] + UpVec, Pts[k + 1] + UpVec, Cyan, SDPG_Foreground, 3.0f, 0.0f, true);
+				}
+				if (Pts.Num() >= 2)
+				{
+					PDI->DrawLine(Pts[0], Pts[0] + UpVec, Cyan, SDPG_Foreground, 3.0f, 0.0f, true);
+					PDI->DrawLine(Pts.Last(), Pts.Last() + UpVec, Cyan, SDPG_Foreground, 3.0f, 0.0f, true);
+				}
+			}
+			else
+			{
+				DrawHighlightBox(PDI, P.StartPoint, P.EndPoint, P.Thickness, 0, P.Height, Cyan);
+			}
 		}
 		else if (AWorldCreationStairActor* S = Cast<AWorldCreationStairActor>(Act))
 		{
@@ -1813,6 +2205,74 @@ void UWorldCreationSelectTool::Render(IToolsContextRenderAPI* RenderAPI)
 	}
 }
 
+void UWorldCreationSelectTool::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI)
+{
+	if (!Canvas) return;
+
+	// 1. 视口框选矩形叠加绘制
+	if (bIsBoxSelecting && FVector2D::Distance(BoxStartScreenPos, BoxCurrentScreenPos) >= 4.0f)
+	{
+		const float DPIScale = FMath::Max(Canvas->GetDPIScale(), 0.01f);
+		const FVector2D MinPt(
+			FMath::Min(BoxStartScreenPos.X, BoxCurrentScreenPos.X) / DPIScale,
+			FMath::Min(BoxStartScreenPos.Y, BoxCurrentScreenPos.Y) / DPIScale);
+		const FVector2D MaxPt(
+			FMath::Max(BoxStartScreenPos.X, BoxCurrentScreenPos.X) / DPIScale,
+			FMath::Max(BoxStartScreenPos.Y, BoxCurrentScreenPos.Y) / DPIScale);
+		const FVector2D Size = MaxPt - MinPt;
+
+		FCanvasTileItem FillTile(MinPt, Size, bBoxSubtractMode ? FLinearColor(1.0f, 0.25f, 0.2f, 0.16f) : FLinearColor(0.15f, 0.65f, 1.0f, 0.16f));
+		FillTile.BlendMode = SE_BLEND_Translucent;
+		Canvas->DrawItem(FillTile);
+
+		const FLinearColor BorderCol = bBoxSubtractMode ? FLinearColor(1.0f, 0.35f, 0.3f, 0.9f) : FLinearColor(0.25f, 0.85f, 1.0f, 0.95f);
+		FCanvasLineItem TopLine(MinPt, FVector2D(MaxPt.X, MinPt.Y)); TopLine.SetColor(BorderCol); TopLine.LineThickness = 1.5f;
+		FCanvasLineItem BotLine(FVector2D(MinPt.X, MaxPt.Y), MaxPt); BotLine.SetColor(BorderCol); BotLine.LineThickness = 1.5f;
+		FCanvasLineItem LeftLine(MinPt, FVector2D(MinPt.X, MaxPt.Y)); LeftLine.SetColor(BorderCol); LeftLine.LineThickness = 1.5f;
+		FCanvasLineItem RightLine(FVector2D(MaxPt.X, MinPt.Y), MaxPt); RightLine.SetColor(BorderCol); RightLine.LineThickness = 1.5f;
+		Canvas->DrawItem(TopLine);
+		Canvas->DrawItem(BotLine);
+		Canvas->DrawItem(LeftLine);
+		Canvas->DrawItem(RightLine);
+	}
+
+	// 2. 选中单个楼梯或坡道时实时显示坡度与踏步校验 HUD
+	UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
+	if (!Font) return;
+
+	if (SelectedActors.Num() == 1 && SelectedStair && IsValid(SelectedStair))
+	{
+		const FStairParameters& P = SelectedStair->GetStairParameters();
+		const float Run = FMath::Max(FVector::Dist2D(P.StartPoint, P.EndPoint), 1.0f);
+		const float Rise = FMath::Max(P.TotalHeight, 1.0f);
+		const int32 Steps = FMath::Max(P.StepCount, 1);
+		const float SlopeDeg = FMath::RadiansToDegrees(FMath::Atan2(Rise, Run));
+		const float RiserH = Rise / static_cast<float>(Steps);
+		const float TreadD = Run / static_cast<float>(Steps);
+		const bool bTooSteep = (SlopeDeg > 44.7f || RiserH > 22.0f || TreadD < 20.0f);
+		const FLinearColor Col = bTooSteep ? FLinearColor(1.0f, 0.3f, 0.25f) : FLinearColor(0.45f, 1.0f, 0.55f);
+
+		const FString Line1 = FString::Printf(TEXT("楼梯校验 | 坡度: %.1f°%s | 水平跨距: %.0f cm | 总高: %.0f cm"),
+			SlopeDeg, bTooSteep ? TEXT(" [偏陡警告!]") : TEXT(" [通行良好]"), Run, Rise);
+		const FString Line2 = FString::Printf(TEXT("单级踏步: 高 %.1f cm × 深 %.1f cm（共 %d 级）"), RiserH, TreadD, Steps);
+		Canvas->DrawShadowedString(20.0f, 60.0f, *Line1, Font, Col);
+		Canvas->DrawShadowedString(20.0f, 80.0f, *Line2, Font, FLinearColor::White);
+	}
+	else if (SelectedActors.Num() == 1 && SelectedRamp && IsValid(SelectedRamp))
+	{
+		const FRampParameters& P = SelectedRamp->GetRampParameters();
+		const float Run = FMath::Max(FVector::Dist2D(P.StartPoint, P.EndPoint), 1.0f);
+		const float DeltaZ = FMath::Abs(P.EndHeight - P.StartHeight);
+		const float SlopeDeg = FMath::RadiansToDegrees(FMath::Atan2(DeltaZ, Run));
+		const bool bTooSteep = (SlopeDeg > 44.7f);
+		const FLinearColor Col = bTooSteep ? FLinearColor(1.0f, 0.3f, 0.25f) : FLinearColor(0.45f, 1.0f, 0.55f);
+
+		const FString Line1 = FString::Printf(TEXT("坡道校验 | 坡度: %.1f°%s | 水平长: %.0f cm | 高差: %.0f cm"),
+			SlopeDeg, bTooSteep ? TEXT(" [超过 UE 44.7° 最大可行走坡度!]") : TEXT(" [可正常行走]"), Run, DeltaZ);
+		Canvas->DrawShadowedString(20.0f, 60.0f, *Line1, Font, Col);
+	}
+}
+
 void UWorldCreationSelectTool::DrawAnchorCross(FPrimitiveDrawInterface* PDI, const FVector& Pos, FColor Col) const
 {
 	const float S = 15.0f;
@@ -1857,10 +2317,17 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 		ParentMode->SavedSelectOpeningGenerateFrame = Properties->bOpeningGenerateFrame;
 		ParentMode->SavedSelectOpeningFrameThickness = Properties->OpeningFrameThickness;
 		ParentMode->SavedSelectOpeningFrameDepthOffset = Properties->OpeningFrameDepthOffset;
+		ParentMode->SavedSelectOpeningFillType = Properties->OpeningFillType;
+		ParentMode->SavedSelectOpeningDoorOpenAngle = Properties->OpeningDoorOpenAngle;
+		ParentMode->SavedSelectOpeningFlipDoorSwing = Properties->bOpeningFlipDoorSwing;
+		ParentMode->SavedSelectOpeningFillHasCollision = Properties->bOpeningFillHasCollision;
 		ParentMode->SavedWallHeight = Properties->WallHeight;
 		ParentMode->SavedWallThickness = Properties->WallThickness;
 		ParentMode->SavedWallMaterial = Properties->WallMaterial;
+		ParentMode->SavedWallOuterMaterial = Properties->WallOuterMaterial;
+		ParentMode->SavedWallInnerMaterial = Properties->WallInnerMaterial;
 		ParentMode->SavedCloseThreshold = Properties->CloseThreshold;
+		ParentMode->SaveSettingsToConfig();
 	}
 
 	// 门洞参数修改
@@ -1875,7 +2342,11 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 				PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, OpeningArchSegments) ||
 				PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bOpeningGenerateFrame) ||
 				PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, OpeningFrameThickness) ||
-				PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, OpeningFrameDepthOffset))
+				PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, OpeningFrameDepthOffset) ||
+				PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, OpeningFillType) ||
+				PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, OpeningDoorOpenAngle) ||
+				PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bOpeningFlipDoorSwing) ||
+				PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bOpeningFillHasCollision))
 			{
 				FScopedTransaction Transaction(LOCTEXT("ModifyOpeningTransaction", "修改墙体门洞参数"));
 				SelectedWall->Modify();
@@ -1888,6 +2359,10 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 				Updated.bGenerateFrame = Properties->bOpeningGenerateFrame;
 				Updated.FrameThickness = static_cast<float>(Properties->OpeningFrameThickness);
 				Updated.FrameDepthOffset = static_cast<float>(Properties->OpeningFrameDepthOffset);
+				Updated.FillType = Properties->OpeningFillType;
+				Updated.DoorOpenAngle = static_cast<float>(Properties->OpeningDoorOpenAngle);
+				Updated.bFlipDoorSwing = Properties->bOpeningFlipDoorSwing;
+				Updated.bFillHasCollision = Properties->bOpeningFillHasCollision;
 				SelectedWall->UpdateOpening(Properties->SelectedOpeningIndex, Updated);
 			}
 		}
@@ -1898,7 +2373,13 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 	if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallHeight) ||
 		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallThickness) ||
 		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallMaterial) ||
-		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallFrameMaterial))
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallOuterMaterial) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallInnerMaterial) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallFrameMaterial) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallLeafMaterial) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bWallIsCurved) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallCurveArcOffset) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallArcSegments))
 	{
 		FScopedTransaction Transaction(LOCTEXT("BatchModifyWallTransaction", "批量修改墙体参数"));
 		for (const TObjectPtr<AActor>& Ptr : SelectedActors)
@@ -1910,10 +2391,21 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallHeight)) P.Height = static_cast<float>(Properties->WallHeight);
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallThickness)) P.Thickness = static_cast<float>(Properties->WallThickness);
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallMaterial)) P.WallMaterial = Properties->WallMaterial;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallOuterMaterial)) P.OuterMaterial = Properties->WallOuterMaterial;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallInnerMaterial)) P.InnerMaterial = Properties->WallInnerMaterial;
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallFrameMaterial)) P.FrameMaterial = Properties->WallFrameMaterial;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallLeafMaterial)) P.LeafMaterial = Properties->WallLeafMaterial;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bWallIsCurved)) P.bIsCurved = Properties->bWallIsCurved;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallCurveArcOffset)) P.CurveArcOffset = static_cast<float>(Properties->WallCurveArcOffset);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallArcSegments)) P.ArcSegments = Properties->WallArcSegments;
 				W->SetWallParameters(P);
 				if (TargetWorld) AWorldCreationWallActor::UpdateWallAndNeighbors(W, TargetWorld);
 			}
+		}
+		if (SelectedWall)
+		{
+			Properties->WallLength = SelectedWall->GetWallArcLength();
+			Properties->bSelectedWallIsCurved = SelectedWall->IsCurvedWall();
 		}
 		return;
 	}

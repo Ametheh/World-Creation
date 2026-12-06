@@ -64,7 +64,7 @@ TArray<FWorldCreationRoomLoop> FWorldCreationArchitectureSolver::DetectClosedWal
 	float MinRoomAreaCm2)
 {
 	TArray<FWorldCreationRoomLoop> Rooms;
-	if (Walls.Num() < 3)
+	if (Walls.Num() < 1)
 	{
 		return Rooms;
 	}
@@ -102,35 +102,42 @@ TArray<FWorldCreationRoomLoop> FWorldCreationArchitectureSolver::DetectClosedWal
 		const FWallParameters& P = Wall->GetWallParameters();
 		if (Wall->GetWallLength() < 1.0f) continue;
 
-		const int32 U = GetOrAddNode(P.StartPoint);
-		const int32 V = GetOrAddNode(P.EndPoint);
-		if (U == V) continue;
+		TArray<FVector> SamplePts;
+		Wall->SampleCenterlinePoints(SamplePts);
+		if (SamplePts.Num() < 2) continue;
 
-		const uint64 EdgeKey = (static_cast<uint64>(FMath::Min(U, V)) << 32) | static_cast<uint32>(FMath::Max(U, V));
-		if (SeenUndirectedEdges.Contains(EdgeKey))
+		for (int32 s = 0; s < SamplePts.Num() - 1; ++s)
 		{
-			continue;
+			const int32 U = GetOrAddNode(SamplePts[s]);
+			const int32 V = GetOrAddNode(SamplePts[s + 1]);
+			if (U == V) continue;
+
+			const uint64 EdgeKey = (static_cast<uint64>(FMath::Min(U, V)) << 32) | static_cast<uint32>(FMath::Max(U, V));
+			if (SeenUndirectedEdges.Contains(EdgeKey))
+			{
+				continue;
+			}
+			SeenUndirectedEdges.Add(EdgeKey);
+
+			const int32 E1Idx = HalfEdges.Num();
+			const int32 E2Idx = E1Idx + 1;
+
+			const FVector DirUV = Nodes[V] - Nodes[U];
+			const FVector DirVU = -DirUV;
+
+			FHalfEdge E1;
+			E1.From = U; E1.To = V; E1.Twin = E2Idx;
+			E1.Angle = FMath::Atan2(DirUV.Y, DirUV.X);
+			E1.WallHeight = P.Height;
+
+			FHalfEdge E2;
+			E2.From = V; E2.To = U; E2.Twin = E1Idx;
+			E2.Angle = FMath::Atan2(DirVU.Y, DirVU.X);
+			E2.WallHeight = P.Height;
+
+			HalfEdges.Add(E1);
+			HalfEdges.Add(E2);
 		}
-		SeenUndirectedEdges.Add(EdgeKey);
-
-		const int32 E1Idx = HalfEdges.Num();
-		const int32 E2Idx = E1Idx + 1;
-
-		const FVector DirUV = Nodes[V] - Nodes[U];
-		const FVector DirVU = -DirUV;
-
-		FHalfEdge E1;
-		E1.From = U; E1.To = V; E1.Twin = E2Idx;
-		E1.Angle = FMath::Atan2(DirUV.Y, DirUV.X);
-		E1.WallHeight = P.Height;
-
-		FHalfEdge E2;
-		E2.From = V; E2.To = U; E2.Twin = E1Idx;
-		E2.Angle = FMath::Atan2(DirVU.Y, DirVU.X);
-		E2.WallHeight = P.Height;
-
-		HalfEdges.Add(E1);
-		HalfEdges.Add(E2);
 	}
 
 	const int32 NumNodes = Nodes.Num();
@@ -411,7 +418,7 @@ bool FWorldCreationArchitectureSolver::FindSnapPointOnWallSegment(
 			continue;
 		}
 		const FWallParameters& P = Wall->GetWallParameters();
-		if (P.FloorLevel != FloorLevel)
+		if (P.FloorLevel != FloorLevel || Wall->IsCurvedWall())
 		{
 			continue;
 		}
@@ -455,7 +462,7 @@ bool FWorldCreationArchitectureSolver::SplitWallAtPoint(
 {
 	OutFirstHalf = nullptr;
 	OutSecondHalf = nullptr;
-	if (!World || !TargetWall || !IsValid(TargetWall))
+	if (!World || !TargetWall || !IsValid(TargetWall) || TargetWall->IsCurvedWall())
 	{
 		return false;
 	}
@@ -566,14 +573,15 @@ TArray<AWorldCreationWallActor*> FWorldCreationArchitectureSolver::SpawnWallWith
 	SplitTs.Add(0.0f);
 	SplitTs.Add(1.0f);
 
-	if (bEnableAutoSplit)
+	const bool bEffectiveAutoSplit = bEnableAutoSplit && !(NewWallParams.bIsCurved && FMath::Abs(NewWallParams.CurveArcOffset) > 1.0f);
+	if (bEffectiveAutoSplit)
 	{
 		// 1. 收集同层已有墙体快照（防止迭代期间增删 Actor 失效）
 		TArray<AWorldCreationWallActor*> ExistingWalls;
 		for (TActorIterator<AWorldCreationWallActor> It(World); It; ++It)
 		{
 			AWorldCreationWallActor* W = *It;
-			if (!W || !IsValid(W) || W->HasAnyFlags(RF_Transient) || W->IsTemporarilyHiddenInEditor()) continue;
+			if (!W || !IsValid(W) || W->HasAnyFlags(RF_Transient) || W->IsTemporarilyHiddenInEditor() || W->IsCurvedWall()) continue;
 			if (W->GetFloorLevel() == NewWallParams.FloorLevel)
 			{
 				ExistingWalls.Add(W);

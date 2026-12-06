@@ -35,8 +35,17 @@ public:
 	UPROPERTY(EditAnywhere, Category = "参考图", meta = (DisplayName = "Y 轴偏移", EditCondition = "bShowReferenceImage"))
 	int32 ReferenceImageOffsetY = 0;
 
+	UPROPERTY(EditAnywhere, Category = "参考图", meta = (DisplayName = "旋转角度 (Yaw)", EditCondition = "bShowReferenceImage", UIMin = "-180", UIMax = "180"))
+	float ReferenceImageYaw = 0.0f;
+
 	UPROPERTY(EditAnywhere, Category = "参考图", meta = (DisplayName = "高度 (Z)", EditCondition = "bShowReferenceImage"))
 	int32 ReferenceImageHeight = 0;
+
+	UPROPERTY(EditAnywhere, Category = "比例尺校准", meta = (DisplayName = "两点目标实际长度 (cm)", UIMin = "10", UIMax = "20000"))
+	int32 CalibrationTargetCm = 300;
+
+	UPROPERTY(VisibleAnywhere, Category = "信息", meta = (DisplayName = "状态提示"))
+	FString StatusText = TEXT("可导入平面图、按楼层自动切换，或点击「两点校准比例尺」精准定标");
 };
 
 /**
@@ -69,7 +78,11 @@ public:
 
 	virtual void Setup() override;
 	virtual void Shutdown(EToolShutdownType ShutdownType) override;
+	virtual void Render(IToolsContextRenderAPI* RenderAPI) override;
+	virtual void DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI) override;
 	virtual void OnPropertyModified(UObject* PropertySet, FProperty* Property) override;
+	virtual FInputRayHit IsHitByClick(const FInputDeviceRay& ClickPos) override;
+	virtual void OnClicked(const FInputDeviceRay& ClickPos) override;
 
 	void LoadReferenceImage();
 	void LoadReferenceImageFromPath(const FString& FilePath);
@@ -77,9 +90,16 @@ public:
 	void UpdateReferenceImage();
 	void DestroyReferenceImage();
 	void ApplyPersistentSettings();
+	void SyncActiveFloorBinding();
+	void RotateBy(float DeltaDegrees);
+	void BeginTwoPointCalibration();
+	void CancelCalibration();
+	bool IsCalibrating() const { return CalibrationStep > 0; }
 	AWorldCreationFloorPlanActor* FindExistingActor() const;
 
 protected:
+	bool RaycastReferencePlane(const FRay& WorldRay, FVector& OutHitPos) const;
+
 	UPROPERTY()
 	TObjectPtr<UWorldCreationReferenceToolProperties> Properties;
 
@@ -88,4 +108,10 @@ protected:
 
 	UPROPERTY()
 	AWorldCreationFloorPlanActor* ReferenceImageActor = nullptr;
+
+	// 两点比例尺校准状态（0=关闭, 1=选点A, 2=选点B）
+	int32 CalibrationStep = 0;
+	FVector CalibrationPointA = FVector::ZeroVector;
+	FVector CalibrationHoverPos = FVector::ZeroVector;
+	bool bHasCalibrationHover = false;
 };

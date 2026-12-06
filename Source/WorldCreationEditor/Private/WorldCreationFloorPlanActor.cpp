@@ -91,12 +91,20 @@ void AWorldCreationFloorPlanActor::GenerateQuadMesh(float Width, float Height,
 	float CX = CurrentPosition.X;
 	float CY = CurrentPosition.Y;
 
-	// 四个顶点：Bottom-Left, Bottom-Right, Top-Right, Top-Left
+	// 四个顶点：Bottom-Left, Bottom-Right, Top-Right, Top-Left（支持绕中心 Yaw 旋转）
+	const float Rad = FMath::DegreesToRadians(CurrentYaw);
+	const float CosY = FMath::Cos(Rad);
+	const float SinY = FMath::Sin(Rad);
+	auto RotLocal = [&](float LX, float LY) -> FVector
+	{
+		return FVector(CX + LX * CosY - LY * SinY, CY + LX * SinY + LY * CosY, Z);
+	};
+
 	OutVerts.SetNum(4);
-	OutVerts[0] = FVector(CX - Hw, CY - Hh, Z);  // BL
-	OutVerts[1] = FVector(CX + Hw, CY - Hh, Z);  // BR
-	OutVerts[2] = FVector(CX + Hw, CY + Hh, Z);  // TR
-	OutVerts[3] = FVector(CX - Hw, CY + Hh, Z);  // TL
+	OutVerts[0] = RotLocal(-Hw, -Hh);  // BL
+	OutVerts[1] = RotLocal( Hw, -Hh);  // BR
+	OutVerts[2] = RotLocal( Hw,  Hh);  // TR
+	OutVerts[3] = RotLocal(-Hw,  Hh);  // TL
 
 	// 两个三角形（双面渲染）
 	OutTris.SetNum(6);
@@ -224,5 +232,11 @@ void AWorldCreationFloorPlanActor::SetImagePosition(const FVector2D& Position)
 void AWorldCreationFloorPlanActor::SetHeight(float InHeight)
 {
 	CurrentHeight = InHeight;
+	RebuildQuad();
+}
+
+void AWorldCreationFloorPlanActor::SetYaw(float InYaw)
+{
+	CurrentYaw = InYaw;
 	RebuildQuad();
 }

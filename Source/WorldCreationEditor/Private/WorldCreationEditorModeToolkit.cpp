@@ -271,6 +271,60 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildWorkPlaneSection()
 					]
 				]
 			]
+
+			// 整层复制、Outliner 归档与白盒刻度材质快捷行
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 6.0f, 0.0f, 0.0f)
+			[
+				SNew(SWrapBox)
+				.UseAllottedSize(true)
+				.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("DupFloorUpBtn", "整层→上层"))
+					.ToolTipText(LOCTEXT("DupFloorUpTip", "将当前楼层全部白盒构件一键复制到上一层 (+1F) 并切换至目标层（可 Ctrl+Z 撤回）"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationEditorMode* Mode = GetWorldCreationMode()) Mode->DuplicateActiveFloor(1, true);
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("DupFloorDownBtn", "整层→下层"))
+					.ToolTipText(LOCTEXT("DupFloorDownTip", "将当前楼层全部白盒构件一键复制到下一层 (-1F) 并切换至目标层"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationEditorMode* Mode = GetWorldCreationMode()) Mode->DuplicateActiveFloor(-1, true);
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("OrganizeOutlinerBtn", "整理Outliner"))
+					.ToolTipText(LOCTEXT("OrganizeOutlinerTip", "将关卡内全部 WorldCreation 构件按 WorldCreation/<楼层>/<类型> 自动归档"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationEditorMode* Mode = GetWorldCreationMode()) Mode->OrganizeAllOutlinerFolders();
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("ApplyWhiteboxMatBtn", "套用白盒刻度材质"))
+					.ToolTipText(LOCTEXT("ApplyWhiteboxMatTip", "纯代码在 /Game/WorldCreation/Materials/ 生成 1m/50cm/10cm 网格刻度材质并套用到默认槽位及当前关卡（支持烘焙与打包）"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationEditorMode* Mode = GetWorldCreationMode()) Mode->GenerateAndApplyWhiteboxMaterialPalette(true);
+						return FReply::Handled();
+					})
+				]
+			]
 		];
 }
 
@@ -325,6 +379,101 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 						.OnClicked_Lambda([this]() -> FReply
 						{
 							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->DeleteSelected();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("DupSelBtn", "复制 (Ctrl+D)"))
+						.IsEnabled_Lambda([this]() { return GetSelectTool() && GetSelectTool()->HasSelection(); })
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->DuplicateSelected();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("ArrayDupBtn", "执行阵列复制"))
+						.ToolTipText(LOCTEXT("ArrayDupTip", "按下方「阵列复制」参数（副本数量与 X/Y/Z 步进偏移）线性复制当前选中构件"))
+						.IsEnabled_Lambda([this]() { return GetSelectTool() && GetSelectTool()->HasSelection(); })
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ArrayDuplicateSelected();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("FlipWallFaceBtn", "翻转墙面朝向"))
+						.ToolTipText(LOCTEXT("FlipWallFaceTip", "互换选中墙体的外墙面 (+Y) 与内墙面 (-Y) 朝向"))
+						.Visibility_Lambda([this]() { return (GetSelectTool() && GetSelectTool()->HasSelectedWall()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->FlipSelectedWallsFacing();
+							return FReply::Handled();
+						})
+					]
+				]
+
+				// 按类型快选本层构件
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
+				[
+					SNew(SWrapBox)
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("SelWallsBtn", "选本层墙"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->SelectByTypeOnActiveFloor(EBuildActorType::Wall);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("SelFloorsBtn", "选楼板"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->SelectByTypeOnActiveFloor(EBuildActorType::Floor);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("SelStairsBtn", "选楼梯"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->SelectByTypeOnActiveFloor(EBuildActorType::Stair);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("SelBlocksBtn", "选柱/掩体"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->SelectByTypeOnActiveFloor(EBuildActorType::Block);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("SelRailingsBtn", "选护栏"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->SelectByTypeOnActiveFloor(EBuildActorType::Railing);
 							return FReply::Handled();
 						})
 					]
@@ -455,10 +604,10 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 						+ SWrapBox::Slot()
 						[
 							SNew(SButton)
-							.Text(LOCTEXT("PresetFramedDoor", "带框门 95×215"))
+							.Text(LOCTEXT("PresetFramedDoor", "带门扇 95×215"))
 							.OnClicked_Lambda([this]() -> FReply
 							{
-								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(95, 215, 0, EWallOpeningShape::Rectangle, true);
+								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(95, 215, 0, EWallOpeningShape::Rectangle, true, EWallOpeningFillType::DoorLeaf);
 								return FReply::Handled();
 							})
 						]
@@ -468,17 +617,17 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 							.Text(LOCTEXT("PresetDoubleDoor", "双开门 180×220"))
 							.OnClicked_Lambda([this]() -> FReply
 							{
-								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(180, 220, 0, EWallOpeningShape::Rectangle, true);
+								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(180, 220, 0, EWallOpeningShape::Rectangle, true, EWallOpeningFillType::None);
 								return FReply::Handled();
 							})
 						]
 						+ SWrapBox::Slot()
 						[
 							SNew(SButton)
-							.Text(LOCTEXT("PresetWindow", "带框窗 150×120"))
+							.Text(LOCTEXT("PresetWindow", "玻璃窗 150×120"))
 							.OnClicked_Lambda([this]() -> FReply
 							{
-								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(150, 120, 90, EWallOpeningShape::Rectangle, true);
+								if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ApplyOpeningPreset(150, 120, 90, EWallOpeningShape::Rectangle, true, EWallOpeningFillType::GlassPane);
 								return FReply::Handled();
 							})
 						]
@@ -570,50 +719,108 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			[
-				SNew(SWrapBox)
+				SNew(SVerticalBox)
 				.Visibility_Lambda([this]() { return GetWallTool() ? EVisibility::Visible : EVisibility::Collapsed; })
-				.UseAllottedSize(true)
-				.InnerSlotPadding(FVector2D(4.0f, 4.0f))
-				+ SWrapBox::Slot()
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
 				[
-					SNew(SButton)
-					.Text(LOCTEXT("WallFinishBtn", "结束当前段 (Enter)"))
-					.IsEnabled_Lambda([this]() { return GetWallTool() && GetWallTool()->IsCurrentlyDrawing(); })
-					.OnClicked_Lambda([this]() -> FReply
-					{
-						if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->FinishCurrentChain();
-						return FReply::Handled();
-					})
+					SNew(SWrapBox)
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]()
+						{
+							return (GetWallTool() && GetWallTool()->GetDrawMode() == EWallDrawMode::Polyline)
+								? LOCTEXT("WallModePolyOn", "● 连续折线")
+								: LOCTEXT("WallModePolyOff", "连续折线");
+						})
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->SetDrawMode(EWallDrawMode::Polyline);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]()
+						{
+							return (GetWallTool() && GetWallTool()->GetDrawMode() == EWallDrawMode::Rectangle)
+								? LOCTEXT("WallModeRectOn", "● 矩形房间")
+								: LOCTEXT("WallModeRectOff", "矩形房间");
+						})
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->SetDrawMode(EWallDrawMode::Rectangle);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]()
+						{
+							return (GetWallTool() && GetWallTool()->GetDrawMode() == EWallDrawMode::Arc)
+								? LOCTEXT("WallModeArcOn", "● 弧形墙")
+								: LOCTEXT("WallModeArcOff", "弧形墙");
+						})
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->SetDrawMode(EWallDrawMode::Arc);
+							return FReply::Handled();
+						})
+					]
 				]
-				+ SWrapBox::Slot()
+				+ SVerticalBox::Slot()
+				.AutoHeight()
 				[
-					SNew(SButton)
-					.Text(LOCTEXT("WallUndoSegBtn", "回退上一墙段 (Backspace)"))
-					.OnClicked_Lambda([this]() -> FReply
-					{
-						if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->UndoLastWallSegment();
-						return FReply::Handled();
-					})
-				]
-				+ SWrapBox::Slot()
-				[
-					SNew(SButton)
-					.Text(LOCTEXT("WallGenFloorBtn", "闭合墙体→地板"))
-					.OnClicked_Lambda([this]() -> FReply
-					{
-						if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->GenerateSlabsFromClosedWalls(false);
-						return FReply::Handled();
-					})
-				]
-				+ SWrapBox::Slot()
-				[
-					SNew(SButton)
-					.Text(LOCTEXT("WallGenCeilBtn", "闭合墙体→天花板"))
-					.OnClicked_Lambda([this]() -> FReply
-					{
-						if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->GenerateSlabsFromClosedWalls(true);
-						return FReply::Handled();
-					})
+					SNew(SWrapBox)
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("WallFinishBtn", "结束当前段 (Enter)"))
+						.IsEnabled_Lambda([this]() { return GetWallTool() && GetWallTool()->IsCurrentlyDrawing(); })
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->FinishCurrentChain();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("WallUndoSegBtn", "回退上一墙段 (Backspace)"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->UndoLastWallSegment();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("WallGenFloorBtn", "闭合墙体→地板"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->GenerateSlabsFromClosedWalls(false);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("WallGenCeilBtn", "闭合墙体→天花板"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationWallTool* Tool = GetWallTool()) Tool->GenerateSlabsFromClosedWalls(true);
+							return FReply::Handled();
+						})
+					]
 				]
 			]
 
@@ -696,18 +903,31 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 				]
 			]
 
-			// === StairTool / RampTool 快捷提示区 ===
+			// === StairTool / RampTool 快捷操作区 ===
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			[
-				SNew(SHorizontalBox)
+				SNew(SWrapBox)
 				.Visibility_Lambda([this]() { return (GetStairTool() || GetRampTool()) ? EVisibility::Visible : EVisibility::Collapsed; })
-				+ SHorizontalBox::Slot()
-				.FillWidth(1.0f)
+				.UseAllottedSize(true)
+				.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("FitStoryHeightBtn", "一键匹配当前层高"))
+					.ToolTipText(LOCTEXT("FitStoryHeightTip", "将楼梯/坡道高度自动设为当前楼层层高（楼梯同步按 17cm 最佳踏步高推算台阶数）"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationStairTool* StairTool = GetStairTool()) StairTool->FitToActiveStoryHeight();
+						else if (UWorldCreationRampTool* RampTool = GetRampTool()) RampTool->FitToActiveStoryHeight();
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
 				.VAlign(VAlign_Center)
 				[
 					SNew(STextBlock)
-					.Text(LOCTEXT("StairRampHint", "按住左键拖动生成，Esc 取消，Ctrl+Z 撤回"))
+					.Text(LOCTEXT("StairRampHint", "左键拖动生成（超 44.7° 自动标红预警）"))
 				]
 			]
 
@@ -865,7 +1085,47 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 				+ SWrapBox::Slot()
 				[
 					SNew(SButton)
-					.Text(LOCTEXT("RefClearBtn", "清除参考图"))
+					.Text_Lambda([this]()
+					{
+						return (GetReferenceTool() && GetReferenceTool()->IsCalibrating())
+							? LOCTEXT("RefCalibCancelBtn", "取消两点校准 (Esc)")
+							: LOCTEXT("RefCalibBtn", "两点校准比例尺");
+					})
+					.ToolTipText(LOCTEXT("RefCalibTip", "点击图上已知长度的两点，按下方「目标实际长度」自动反算精准缩放"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationReferenceTool* Tool = GetReferenceTool())
+						{
+							if (Tool->IsCalibrating()) Tool->CancelCalibration();
+							else Tool->BeginTwoPointCalibration();
+						}
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("RefRotLBtn", "旋转 -90°"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationReferenceTool* Tool = GetReferenceTool()) Tool->RotateBy(-90.0f);
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("RefRotRBtn", "旋转 +90°"))
+					.OnClicked_Lambda([this]() -> FReply
+					{
+						if (UWorldCreationReferenceTool* Tool = GetReferenceTool()) Tool->RotateBy(90.0f);
+						return FReply::Handled();
+					})
+				]
+				+ SWrapBox::Slot()
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("RefClearBtn", "清除当前层参考图"))
 					.OnClicked_Lambda([this]() -> FReply
 					{
 						if (UWorldCreationReferenceTool* Tool = GetReferenceTool()) Tool->ClearReferenceImage();

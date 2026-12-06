@@ -283,8 +283,23 @@ void UWorldCreationStairTool::OnPropertyModified(UObject* PropertySet, FProperty
 			ParentMode->SavedStairEnableLengthSnap = Properties->bEnableLengthSnap;
 			ParentMode->SavedStairSnapLength = Properties->SnapLength;
 			ParentMode->SavedStairShowAnchors = Properties->bShowAnchors;
+			ParentMode->SaveSettingsToConfig();
 		}
 	}
+}
+
+void UWorldCreationStairTool::FitToActiveStoryHeight()
+{
+	if (!Properties || !ParentMode) return;
+	const int32 StoryH = FMath::Clamp(FMath::RoundToInt(ParentMode->StoryHeight), 20, 2000);
+	const int32 AutoSteps = FMath::Clamp(FMath::RoundToInt(static_cast<float>(StoryH) / 17.0f), 4, 40);
+	Properties->StairHeight = StoryH;
+	Properties->StepCount = AutoSteps;
+	ParentMode->SavedStairHeight = StoryH;
+	ParentMode->SavedStepCount = AutoSteps;
+	ParentMode->SaveSettingsToConfig();
+	Properties->StatusText = FString::Printf(TEXT("已匹配当前层高 %d cm（自动推荐 %d 级台阶，约 %.1f cm/级）"),
+		StoryH, AutoSteps, static_cast<float>(StoryH) / static_cast<float>(AutoSteps));
 }
 
 void UWorldCreationStairTool::SpawnStairActor()
@@ -314,6 +329,7 @@ void UWorldCreationStairTool::SpawnStairActor()
 		NewStair->Modify();
 		NewStair->SetStairParameters(Params);
 		NewStair->SetActorLabel(FString::Printf(TEXT("Stair_%d"), SpawnedStairs.Num()));
+		if (ParentMode) ParentMode->AssignWorldCreationFolder(NewStair);
 		SpawnedStairs.Add(NewStair);
 		Properties->StairCount = SpawnedStairs.Num();
 
@@ -466,9 +482,13 @@ void UWorldCreationStairTool::Render(IToolsContextRenderAPI* RenderAPI)
 
 	FVector Dir = (EndPoint - StartPoint).GetSafeNormal2D();
 	FVector Right = FVector::CrossProduct(FVector::UpVector, Dir) * (Properties->StairWidth * 0.5f);
-	float H = (float)Properties->StairHeight;
-
-	FColor Blue(100, 200, 255);
+	const float H = static_cast<float>(Properties->StairHeight);
+	const int32 Steps = FMath::Max(Properties->StepCount, 1);
+	const float SlopeDeg = FMath::RadiansToDegrees(FMath::Atan2(H, Len));
+	const float RiserH = H / static_cast<float>(Steps);
+	const float TreadD = Len / static_cast<float>(Steps);
+	const bool bTooSteep = (SlopeDeg > 44.7f || RiserH > 22.0f || TreadD < 20.0f);
+	const FColor Blue = bTooSteep ? FColor(255, 70, 70) : FColor(100, 200, 255);
 
 	// 绘制预览线框
 	FVector V0 = StartPoint - Right;
@@ -498,15 +518,23 @@ void UWorldCreationStairTool::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* R
 {
 	if (!bIsDrawing || !Canvas) return;
 
-	float Len = FVector::Dist2D(StartPoint, EndPoint);
+	const float Len = FVector::Dist2D(StartPoint, EndPoint);
 	if (Len < 1.0f) return;
 
-	FString LenText = FString::Printf(TEXT("长度: %.0f cm"), Len);
-	FString HText = FString::Printf(TEXT("高度: %d cm，台阶数: %d"), Properties->StairHeight, Properties->StepCount);
+	const float Rise = static_cast<float>(Properties->StairHeight);
+	const int32 Steps = FMath::Max(Properties->StepCount, 1);
+	const float SlopeDeg = FMath::RadiansToDegrees(FMath::Atan2(Rise, Len));
+	const float RiserH = Rise / static_cast<float>(Steps);
+	const float TreadD = Len / static_cast<float>(Steps);
+	const bool bTooSteep = (SlopeDeg > 44.7f || RiserH > 22.0f || TreadD < 20.0f);
+
+	const FString Line1 = FString::Printf(TEXT("跨距: %.0f cm | 总高: %d cm | 坡度: %.1f°%s"),
+		Len, Properties->StairHeight, SlopeDeg, bTooSteep ? TEXT(" [偏陡警告!]") : TEXT(" [通行良好]"));
+	const FString Line2 = FString::Printf(TEXT("踏步: 高 %.1f cm × 深 %.1f cm（共 %d 级）"), RiserH, TreadD, Steps);
 
 	UFont* Fnt = GEngine->GetSmallFont();
-	Canvas->DrawShadowedString(20.0f, 60.0f, *LenText, Fnt, FLinearColor::White);
-	Canvas->DrawShadowedString(20.0f, 80.0f, *HText, Fnt, FLinearColor::White);
+	Canvas->DrawShadowedString(20.0f, 60.0f, *Line1, Fnt, bTooSteep ? FLinearColor(1.0f, 0.3f, 0.25f) : FLinearColor(0.45f, 1.0f, 0.55f));
+	Canvas->DrawShadowedString(20.0f, 80.0f, *Line2, Fnt, FLinearColor::White);
 }
 
 #undef LOCTEXT_NAMESPACE

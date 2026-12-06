@@ -31,9 +31,33 @@ struct FWallParameters
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "墙体材质"))
 	TObjectPtr<UMaterialInterface> WallMaterial = nullptr;
 
+	/** 外墙面材质（+Y 侧，未指定时沿用墙体材质） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "外墙面材质 (+Y)"))
+	TObjectPtr<UMaterialInterface> OuterMaterial = nullptr;
+
+	/** 内墙面材质（-Y 侧，未指定时沿用墙体材质） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "内墙面材质 (-Y)"))
+	TObjectPtr<UMaterialInterface> InnerMaterial = nullptr;
+
 	/** 门窗框材质（未指定时自动沿用墙体材质） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "门窗框材质"))
 	TObjectPtr<UMaterialInterface> FrameMaterial = nullptr;
+
+	/** 门扇/玻璃窗占位材质（未指定时沿用门窗框或墙体材质） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "门扇/玻璃材质"))
+	TObjectPtr<UMaterialInterface> LeafMaterial = nullptr;
+
+	// === 弧形墙参数 ===
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "弧形墙", meta = (DisplayName = "启用弧形墙"))
+	bool bIsCurved = false;
+
+	/** 弧形中点垂向偏移/矢高 (cm)，正值向 +Y 拱出，负值向 -Y 凹入 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "弧形墙", meta = (DisplayName = "弧高偏移 (cm)", EditCondition = "bIsCurved"))
+	float CurveArcOffset = 0.0f;
+
+	/** 弧形墙分段数 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "弧形墙", meta = (DisplayName = "弧形分段数", EditCondition = "bIsCurved", ClampMin = "4", ClampMax = "64"))
+	int32 ArcSegments = 16;
 
 	// === 墙角斜切参数 ===
 	// 起始端斜切角度（度），0=垂直，正值=向外斜切，负值=向内斜切
@@ -62,6 +86,17 @@ enum class EWallOpeningShape : uint8
 	Rectangle   UMETA(DisplayName = "矩形"),
 	RoundArch   UMETA(DisplayName = "圆拱"),
 	PointedArch UMETA(DisplayName = "尖拱")
+};
+
+/**
+ * 门洞/窗洞填充占位体类型
+ */
+UENUM(BlueprintType)
+enum class EWallOpeningFillType : uint8
+{
+	None      UMETA(DisplayName = "无（空洞）"),
+	DoorLeaf  UMETA(DisplayName = "门扇占位"),
+	GlassPane UMETA(DisplayName = "玻璃窗占位")
 };
 
 /**
@@ -107,6 +142,22 @@ struct FWallOpening
 	/** 门窗框相对墙面两侧凸出的深度 (cm) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "边框凸出深度 (cm)", ClampMin = "0.0", ClampMax = "20.0"))
 	float FrameDepthOffset = 2.5f;
+
+	/** 洞口内部白盒填充占位（空洞 / 门扇 / 玻璃窗） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "占位填充"))
+	EWallOpeningFillType FillType = EWallOpeningFillType::None;
+
+	/** 门扇开启角度（度，仅门扇占位生效，0=关闭，45~90=敞开示向） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "门扇开启角", ClampMin = "0.0", ClampMax = "135.0"))
+	float DoorOpenAngle = 45.0f;
+
+	/** 翻转门扇开启朝向（默认向 +Y 外侧开启，勾选向 -Y 内侧开启） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "翻转开门朝向"))
+	bool bFlipDoorSwing = false;
+
+	/** 门扇/玻璃占位体是否生成物理碰撞（默认关闭以便 PIE 白盒跑图自由通行） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "门洞", meta = (DisplayName = "占位体碰撞"))
+	bool bFillHasCollision = false;
 };
 
 /**
@@ -155,8 +206,27 @@ public:
 	/** 获取墙面方向（水平归一化） */
 	FVector GetWallDirection() const;
 
-	/** 获取墙面水平长度 */
+	/** 获取墙面水平弦长 */
 	float GetWallLength() const;
+
+	/** 获取墙面实际中心线弧长（直线墙等于弦长，弧形墙为精确弧长） */
+	UFUNCTION(BlueprintCallable, Category = "Wall")
+	float GetWallArcLength() const;
+
+	/** 当前是否为有效弧形墙 */
+	UFUNCTION(BlueprintCallable, Category = "Wall")
+	bool IsCurvedWall() const { return WallParams.bIsCurved && FMath::Abs(WallParams.CurveArcOffset) > 1.0f; }
+
+	/** 翻转墙体朝向（互换内外墙面 +Y/-Y 侧，同时保持弧形与门洞世界位置不变） */
+	UFUNCTION(BlueprintCallable, Category = "Wall")
+	void FlipWallFacing();
+
+	/** 采样墙体中心线世界坐标点（直墙 2 点，弧形墙 ArcSegments+1 点，供闭环房间识别与绘制预览使用） */
+	UFUNCTION(BlueprintCallable, Category = "Wall")
+	void SampleCenterlinePoints(TArray<FVector>& OutWorldPoints) const;
+
+	/** 在本地坐标系下按沿墙弧长距离求中心线位置、切线与外法线 (+Y 侧) */
+	FVector EvaluateLocalCenterline(float ArcDist, FVector* OutTangent = nullptr, FVector* OutNormal = nullptr) const;
 
 	/** 获取程序化网格组件（供烘焙器等读取） */
 	UProceduralMeshComponent* GetProceduralMeshComponent() const { return WallProcMesh; }
@@ -185,6 +255,15 @@ public:
 
 protected:
 	void UpdateActorTransformFromParams();
+	void RebuildStraightMesh();
+	void RebuildCurvedMesh();
+	void FinalizeMeshSections(
+		class FWorldCreationMeshBuilder& OuterBuilder,
+		class FWorldCreationMeshBuilder& InnerBuilder,
+		class FWorldCreationMeshBuilder& EdgeBuilder,
+		class FWorldCreationMeshBuilder& FrameBuilder,
+		class FWorldCreationMeshBuilder& FillBuilder,
+		const TArray<TArray<FVector>>& ConvexBoxes);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "墙体参数"))
 	FWallParameters WallParams;

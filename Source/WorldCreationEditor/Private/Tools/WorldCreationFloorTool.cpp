@@ -455,6 +455,7 @@ void UWorldCreationFloorTool::SpawnFloorActor()
 		FloorActor->SetFloorParameters(FloorParams);
 		FloorActor->SetVertices(CurrentVertices);
 		FloorActor->SetActorLabel(FString::Printf(TEXT("Floor_%d"), SpawnedFloors.Num()));
+		if (ParentMode) ParentMode->AssignWorldCreationFolder(FloorActor);
 		SpawnedFloors.Add(FloorActor);
 	}
 }

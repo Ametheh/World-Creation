@@ -111,6 +111,12 @@ void FWorldCreationEditorModeCommands::RegisterCommands()
 		"删除当前选中的建筑构件或门洞",
 		EUserInterfaceActionType::Button,
 		FInputChord(EKeys::Delete));
+
+	UI_COMMAND(DuplicateAction,
+		"复制选中",
+		"复制当前选中的建筑构件（支持多选批量复制）",
+		EUserInterfaceActionType::Button,
+		FInputChord(EModifierKey::Control, EKeys::D));
 }
 
 TMap<FName, TArray<TSharedPtr<FUICommandInfo>>> FWorldCreationEditorModeCommands::GetCommands()

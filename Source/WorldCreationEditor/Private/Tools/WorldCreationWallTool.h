@@ -10,6 +10,17 @@
 class UWorldCreationEditorMode;
 
 /**
+ * 墙体绘制模式枚举
+ */
+UENUM(BlueprintType)
+enum class EWallDrawMode : uint8
+{
+	Polyline  UMETA(DisplayName = "连续折线"),
+	Rectangle UMETA(DisplayName = "矩形房间"),
+	Arc       UMETA(DisplayName = "三点弧形墙")
+};
+
+/**
  * 墙体绘制工具属性集
  */
 UCLASS(Transient)
@@ -20,6 +31,16 @@ class WORLDCREATIONEDITOR_API UWorldCreationWallToolProperties : public UInterac
 public:
 	UWorldCreationWallToolProperties();
 
+	// === 绘制模式 ===
+	UPROPERTY(EditAnywhere, Category = "绘制模式", meta = (DisplayName = "绘制模式"))
+	EWallDrawMode DrawMode = EWallDrawMode::Polyline;
+
+	UPROPERTY(EditAnywhere, Category = "绘制模式", meta = (DisplayName = "矩形自动生成地板", EditCondition = "DrawMode == EWallDrawMode::Rectangle", EditConditionHides))
+	bool bRectAutoGenerateFloor = true;
+
+	UPROPERTY(EditAnywhere, Category = "绘制模式", meta = (DisplayName = "弧形分段数", EditCondition = "DrawMode == EWallDrawMode::Arc", EditConditionHides, UIMin = "4", UIMax = "64"))
+	int32 ArcSegments = 16;
+
 	// === 墙体参数 ===
 	UPROPERTY(EditAnywhere, Category = "墙体", meta = (DisplayName = "墙体高度", UIMin = "10", UIMax = "1000"))
 	int32 WallHeight = 300;
@@ -27,8 +48,14 @@ public:
 	UPROPERTY(EditAnywhere, Category = "墙体", meta = (DisplayName = "墙体厚度", UIMin = "1", UIMax = "500"))
 	int32 WallThickness = 20;
 
-	UPROPERTY(EditAnywhere, Category = "墙体", meta = (DisplayName = "墙体材质"))
-	UMaterialInterface* WallMaterial = nullptr;
+	UPROPERTY(EditAnywhere, Category = "墙体", meta = (DisplayName = "默认墙体材质"))
+	TObjectPtr<UMaterialInterface> WallMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "墙体", meta = (DisplayName = "外墙面材质 (+Y)"))
+	TObjectPtr<UMaterialInterface> OuterMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "墙体", meta = (DisplayName = "内墙面材质 (-Y)"))
+	TObjectPtr<UMaterialInterface> InnerMaterial = nullptr;
 
 	UPROPERTY(EditAnywhere, Category = "墙体", meta = (DisplayName = "闭合阈值", UIMin = "10", UIMax = "200"))
 	int32 CloseThreshold = 50;
@@ -110,12 +137,17 @@ public:
 	void CancelDrawing();
 	void UndoLastWallSegment();
 	void GenerateSlabsFromClosedWalls(bool bIsCeiling);
+	void SetDrawMode(EWallDrawMode NewMode);
+	EWallDrawMode GetDrawMode() const { return Properties ? Properties->DrawMode : EWallDrawMode::Polyline; }
 	bool IsCurrentlyDrawing() const { return bIsDrawing; }
 
 protected:
 	FInputRayHit FindRayHit(const FRay& WorldRay, FVector& HitPos);
 	void UpdatePreview();
 	void SpawnWallActor();
+	void SpawnRectangleRoom();
+	void SpawnCurvedWallActor();
+	float ComputeArcOffsetFromPoint(const FVector& Pt) const;
 	void StopDrawing();
 	bool IsNearStartPoint(const FVector& TestPoint) const;
 	FVector SnapEndPoint(const FVector& RawEnd) const;
@@ -138,6 +170,10 @@ protected:
 	bool bIsDrawing = false;
 	bool bHasValidStart = false;
 	bool bHasFirstWall = false;
+
+	// 弧形墙三点绘制状态（0=未开始, 1=拉弦终点, 2=拖弧高偏移）
+	int32 ArcStage = 0;
+	float CurrentArcOffset = 0.0f;
 
 	// Hover 高亮锚点
 	bool bHasHighlightedAnchor = false;
