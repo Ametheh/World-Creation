@@ -180,6 +180,15 @@ void UWorldCreationStairTool::Setup()
 	// 从 EditorMode 恢复持久化参数
 	if (ParentMode)
 	{
+		Properties->StairShape = ParentMode->SavedStairShape;
+		Properties->StairStyle = ParentMode->SavedStairStyle;
+		Properties->SlabThickness = ParentMode->SavedStairSlabThickness;
+		Properties->bTurnRight = ParentMode->SavedStairTurnRight;
+		Properties->LandingDepth = ParentMode->SavedStairLandingDepth;
+		Properties->WellGap = ParentMode->SavedStairWellGap;
+		Properties->InnerRadius = ParentMode->SavedStairInnerRadius;
+		Properties->TotalSweepAngle = ParentMode->SavedStairSweepAngle;
+		Properties->bClockwise = ParentMode->SavedStairClockwise;
 		Properties->StairWidth = ParentMode->SavedStairWidth;
 		Properties->StairHeight = ParentMode->SavedStairHeight;
 		Properties->StepCount = ParentMode->SavedStepCount;
@@ -274,6 +283,15 @@ void UWorldCreationStairTool::OnPropertyModified(UObject* PropertySet, FProperty
 		// 保存参数到 EditorMode
 		if (ParentMode)
 		{
+			ParentMode->SavedStairShape = Properties->StairShape;
+			ParentMode->SavedStairStyle = Properties->StairStyle;
+			ParentMode->SavedStairSlabThickness = Properties->SlabThickness;
+			ParentMode->SavedStairTurnRight = Properties->bTurnRight;
+			ParentMode->SavedStairLandingDepth = Properties->LandingDepth;
+			ParentMode->SavedStairWellGap = Properties->WellGap;
+			ParentMode->SavedStairInnerRadius = Properties->InnerRadius;
+			ParentMode->SavedStairSweepAngle = Properties->TotalSweepAngle;
+			ParentMode->SavedStairClockwise = Properties->bClockwise;
 			ParentMode->SavedStairWidth = Properties->StairWidth;
 			ParentMode->SavedStairHeight = Properties->StairHeight;
 			ParentMode->SavedStepCount = Properties->StepCount;
@@ -286,6 +304,40 @@ void UWorldCreationStairTool::OnPropertyModified(UObject* PropertySet, FProperty
 			ParentMode->SaveSettingsToConfig();
 		}
 	}
+}
+
+void UWorldCreationStairTool::SetStairShape(EWorldCreationStairShape NewShape)
+{
+	if (!Properties) return;
+	Properties->StairShape = NewShape;
+	if (ParentMode)
+	{
+		ParentMode->SavedStairShape = NewShape;
+		ParentMode->SaveSettingsToConfig();
+	}
+}
+
+EWorldCreationStairShape UWorldCreationStairTool::GetStairShape() const
+{
+	return Properties ? Properties->StairShape : EWorldCreationStairShape::Straight;
+}
+
+void UWorldCreationStairTool::ToggleOpenSlabStyle()
+{
+	if (!Properties) return;
+	Properties->StairStyle = (Properties->StairStyle == EWorldCreationStairStyle::OpenSlab)
+		? EWorldCreationStairStyle::Solid
+		: EWorldCreationStairStyle::OpenSlab;
+	if (ParentMode)
+	{
+		ParentMode->SavedStairStyle = Properties->StairStyle;
+		ParentMode->SaveSettingsToConfig();
+	}
+}
+
+bool UWorldCreationStairTool::IsOpenSlabStyle() const
+{
+	return Properties && Properties->StairStyle == EWorldCreationStairStyle::OpenSlab;
 }
 
 void UWorldCreationStairTool::FitToActiveStoryHeight()
@@ -308,7 +360,21 @@ void UWorldCreationStairTool::SpawnStairActor()
 
 	FScopedTransaction Transaction(LOCTEXT("SpawnStairTransaction", "绘制楼梯"));
 
+	const float DragDist = FVector::Dist2D(StartPoint, EndPoint);
+
 	FStairParameters Params;
+	Params.Shape = Properties->StairShape;
+	Params.Style = Properties->StairStyle;
+	Params.SlabThickness = static_cast<float>(Properties->SlabThickness);
+	Params.bTurnRight = Properties->bTurnRight;
+	Params.LandingDepth = static_cast<float>(Properties->LandingDepth);
+	Params.WellGap = static_cast<float>(Properties->WellGap);
+	Params.InnerRadius = static_cast<float>(Properties->InnerRadius);
+	Params.OuterRadius = (Properties->StairShape == EWorldCreationStairShape::Spiral)
+		? FMath::Max(DragDist, static_cast<float>(Properties->InnerRadius) + 50.0f)
+		: FMath::Max(static_cast<float>(Properties->StairWidth) + static_cast<float>(Properties->InnerRadius), 150.0f);
+	Params.TotalSweepAngle = static_cast<float>(Properties->TotalSweepAngle);
+	Params.bClockwise = Properties->bClockwise;
 	Params.StartPoint = StartPoint;
 	Params.EndPoint = EndPoint;
 	Params.Width = static_cast<float>(Properties->StairWidth);
@@ -490,7 +556,25 @@ void UWorldCreationStairTool::Render(IToolsContextRenderAPI* RenderAPI)
 	const bool bTooSteep = (SlopeDeg > 44.7f || RiserH > 22.0f || TreadD < 20.0f);
 	const FColor Blue = bTooSteep ? FColor(255, 70, 70) : FColor(100, 200, 255);
 
-	// 绘制预览线框
+	// 绘制预览线框（根据形态显示旋转圆/L型/U型/直跑）
+	if (Properties->StairShape == EWorldCreationStairShape::Spiral)
+	{
+		const float OuterR = FMath::Max(Len, static_cast<float>(Properties->InnerRadius) + 50.0f);
+		const int32 Segs = 24;
+		for (int32 s = 0; s < Segs; ++s)
+		{
+			const float A0 = (2.0f * PI * s) / Segs;
+			const float A1 = (2.0f * PI * (s + 1)) / Segs;
+			const FVector P0 = StartPoint + FVector(OuterR * FMath::Cos(A0), OuterR * FMath::Sin(A0), 0.0f);
+			const FVector P1 = StartPoint + FVector(OuterR * FMath::Cos(A1), OuterR * FMath::Sin(A1), 0.0f);
+			PDI->DrawLine(P0, P1, Blue, SDPG_Foreground, 2.0f, 0.0f, true);
+			PDI->DrawLine(P0 + FVector(0, 0, H), P1 + FVector(0, 0, H), Blue, SDPG_Foreground, 1.5f, 0.0f, true);
+		}
+		PDI->DrawLine(StartPoint, StartPoint + FVector(0, 0, H), FColor::Yellow, SDPG_Foreground, 3.0f, 0.0f, true);
+		PDI->DrawLine(StartPoint, EndPoint, FColor::Green, SDPG_Foreground, 2.0f, 0.0f, true);
+		return;
+	}
+
 	FVector V0 = StartPoint - Right;
 	FVector V1 = StartPoint + Right;
 	FVector V2 = EndPoint + Right;

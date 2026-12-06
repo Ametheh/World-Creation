@@ -4,7 +4,9 @@
 
 #include "Tools/UEdMode.h"
 #include "WorldCreationWallActor.h"
+#include "WorldCreationStairActor.h"
 #include "WorldCreationBlockActor.h"
+#include "WorldCreationRoofActor.h"
 #include "WorldCreationEditorSettings.h"
 #include "WorldCreationEditorMode.generated.h"
 
@@ -26,6 +28,7 @@ public:
 	static FString RampToolName;        // 绘制斜坡
 	static FString BlockToolName;       // 放置柱/过梁/掩体
 	static FString RailingToolName;     // 绘制护栏
+	static FString RoofToolName;        // 绘制屋顶
 	static FString ReferenceToolName;   // 参考图像
 
 	UWorldCreationEditorMode();
@@ -156,6 +159,15 @@ public:
 	TMap<int32, FWorldCreationFloorPlanBinding> ReferenceFloorBindings;
 
 	// 持久化的楼梯工具参数
+	EWorldCreationStairShape SavedStairShape = EWorldCreationStairShape::Straight;
+	EWorldCreationStairStyle SavedStairStyle = EWorldCreationStairStyle::Solid;
+	int32 SavedStairSlabThickness = 18;
+	bool SavedStairTurnRight = true;
+	int32 SavedStairLandingDepth = 120;
+	int32 SavedStairWellGap = 30;
+	int32 SavedStairInnerRadius = 25;
+	int32 SavedStairSweepAngle = 270;
+	bool SavedStairClockwise = true;
 	int32 SavedStairWidth = 120;
 	int32 SavedStairHeight = 150;
 	int32 SavedStepCount = 10;
@@ -209,4 +221,19 @@ public:
 	bool SavedRailingEnableLengthSnap = false;
 	int32 SavedRailingSnapLength = 50;
 	bool SavedRailingShowAnchors = true;
+
+	// 持久化的屋顶工具参数
+	int32 SavedRoofDrawMode = 0;
+	EWorldCreationRoofType SavedRoofType = EWorldCreationRoofType::Gable;
+	int32 SavedRoofPitchAngle = 30;
+	int32 SavedRoofOrientationYaw = 0;
+	int32 SavedRoofOverhang = 40;
+	int32 SavedRoofThickness = 20;
+	int32 SavedRoofParapetHeight = 100;
+	int32 SavedRoofParapetThickness = 20;
+	bool SavedRoofAutoFitWalls = true;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedRoofMaterial = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SavedRoofFasciaMaterial = nullptr;
 };

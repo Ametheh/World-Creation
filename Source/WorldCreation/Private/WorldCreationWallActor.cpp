@@ -201,12 +201,42 @@ void AWorldCreationWallActor::SampleCenterlinePoints(TArray<FVector>& OutWorldPo
 	}
 }
 
+float AWorldCreationWallActor::GetTopHeightAtRatio(float Ratio) const
+{
+	const float T = FMath::Clamp(Ratio, 0.0f, 1.0f);
+	const float StartH = FMath::Max(WallParams.Height, 1.0f);
+	if (WallParams.TopProfile == EWallTopProfile::Flat)
+	{
+		return StartH;
+	}
+
+	const float EndH = FMath::Max(WallParams.EndHeight, 1.0f);
+	if (WallParams.TopProfile == EWallTopProfile::Sloped)
+	{
+		return FMath::Lerp(StartH, EndH, T);
+	}
+
+	// GablePeak
+	const float PeakRatio = FMath::Clamp(WallParams.PeakOffsetRatio, 0.05f, 0.95f);
+	const float PeakH = FMath::Max(WallParams.PeakHeight, 1.0f);
+	if (T <= PeakRatio)
+	{
+		return FMath::Lerp(StartH, PeakH, T / PeakRatio);
+	}
+	return FMath::Lerp(PeakH, EndH, (T - PeakRatio) / (1.0f - PeakRatio));
+}
+
 void AWorldCreationWallActor::FlipWallFacing()
 {
 	const float TotalArc = GetWallArcLength();
 	Swap(WallParams.StartPoint, WallParams.EndPoint);
 	WallParams.CurveArcOffset = -WallParams.CurveArcOffset;
 	Swap(WallParams.StartMiterAngle, WallParams.EndMiterAngle);
+	if (WallParams.TopProfile != EWallTopProfile::Flat)
+	{
+		Swap(WallParams.Height, WallParams.EndHeight);
+		WallParams.PeakOffsetRatio = FMath::Clamp(1.0f - WallParams.PeakOffsetRatio, 0.05f, 0.95f);
+	}
 
 	for (FWallOpening& Op : Openings)
 	{
@@ -244,6 +274,9 @@ void AWorldCreationWallActor::SetWallParameters(const FWallParameters& InParams)
 {
 	WallParams = InParams;
 	WallParams.Height = FMath::Max(WallParams.Height, 1.0f);
+	WallParams.EndHeight = FMath::Max(WallParams.EndHeight, 1.0f);
+	WallParams.PeakHeight = FMath::Max(WallParams.PeakHeight, 1.0f);
+	WallParams.PeakOffsetRatio = FMath::Clamp(WallParams.PeakOffsetRatio, 0.05f, 0.95f);
 	WallParams.Thickness = FMath::Max(WallParams.Thickness, 1.0f);
 	WallParams.StartMiterAngle = FMath::Clamp(WallParams.StartMiterAngle, -60.0f, 60.0f);
 	WallParams.EndMiterAngle = FMath::Clamp(WallParams.EndMiterAngle, -60.0f, 60.0f);
@@ -422,6 +455,12 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 	const FVector NormalRight = FVector::CrossProduct(FVector::UpVector, RightEdgeDir).GetSafeNormal();
 
 	// 本地开洞坐标（裁剪到墙体范围内）
+	auto EvalTopLocalZ = [&](float LocalX) -> float
+	{
+		const float Ratio = (Length > 0.01f) ? FMath::Clamp((LocalX + HalfLen) / Length, 0.0f, 1.0f) : 0.0f;
+		return -H2 + GetTopHeightAtRatio(Ratio);
+	};
+
 	struct FLocalOp
 	{
 		float L = 0.0f;
@@ -444,8 +483,9 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 		const float Cx = Op.Position - HalfLen;
 		const float L = FMath::Clamp(Cx - Op.Width * 0.5f, -HalfLen, HalfLen);
 		const float R = FMath::Clamp(Cx + Op.Width * 0.5f, -HalfLen, HalfLen);
-		const float B = FMath::Clamp(Op.ZOffset - H2, -H2, H2);
-		const float T = FMath::Clamp(Op.ZOffset + Op.Height - H2, -H2, H2);
+		const float MaxLocalTop = FMath::Min(EvalTopLocalZ(L), EvalTopLocalZ(R));
+		const float B = FMath::Clamp(Op.ZOffset - H2, -H2, MaxLocalTop);
+		const float T = FMath::Clamp(Op.ZOffset + Op.Height - H2, -H2, MaxLocalTop);
 		if (R - L > 0.1f && T - B > 0.1f)
 		{
 			FLocalOp LO;
@@ -466,10 +506,15 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 		}
 	}
 
-	// X断点
+	// X断点（山墙模式自动注入脊点 X）
 	TArray<float> XBr;
 	XBr.Add(-HalfLen);
 	XBr.Add(HalfLen);
+	if (WallParams.TopProfile == EWallTopProfile::GablePeak)
+	{
+		const float PeakX = -HalfLen + FMath::Clamp(WallParams.PeakOffsetRatio, 0.05f, 0.95f) * Length;
+		XBr.Add(PeakX);
+	}
 	for (const FLocalOp& LO : LocalOps)
 	{
 		XBr.Add(LO.L);
@@ -504,9 +549,9 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 	};
 
 	TArray<TArray<FVector>> ConvexBoxes;
-	auto AddConvexSubBox = [&](float X1F, float X2F, float X1B, float X2B, float ZBot, float ZTop)
+	auto AddConvexSlopedBox = [&](float X1F, float X2F, float X1B, float X2B, float ZBot, float ZTop1, float ZTop2)
 	{
-		if (ZTop - ZBot < 0.5f) return;
+		if (FMath::Max(ZTop1, ZTop2) - ZBot < 0.5f) return;
 		if (FMath::Max(X2F - X1F, X2B - X1B) < 0.5f) return;
 		TArray<FVector> Hull;
 		Hull.Reserve(8);
@@ -514,11 +559,23 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 		Hull.Add(FVector(X2B, -HalfT, ZBot));
 		Hull.Add(FVector(X2F,  HalfT, ZBot));
 		Hull.Add(FVector(X1F,  HalfT, ZBot));
-		Hull.Add(FVector(X1B, -HalfT, ZTop));
-		Hull.Add(FVector(X2B, -HalfT, ZTop));
-		Hull.Add(FVector(X2F,  HalfT, ZTop));
-		Hull.Add(FVector(X1F,  HalfT, ZTop));
+		Hull.Add(FVector(X1B, -HalfT, ZTop1));
+		Hull.Add(FVector(X2B, -HalfT, ZTop2));
+		Hull.Add(FVector(X2F,  HalfT, ZTop2));
+		Hull.Add(FVector(X1F,  HalfT, ZTop1));
 		ConvexBoxes.Add(MoveTemp(Hull));
+	};
+	auto AddConvexSubBox = [&](float X1F, float X2F, float X1B, float X2B, float ZBot, float ZTop)
+	{
+		AddConvexSlopedBox(X1F, X2F, X1B, X2B, ZBot, ZTop, ZTop);
+	};
+
+	auto ComputeTopNormal = [](float X1, float Z1, float X2, float Z2) -> FVector
+	{
+		const FVector SlopeDir(X2 - X1, 0.0f, Z2 - Z1);
+		FVector N = FVector::CrossProduct(FVector(0.0f, 1.0f, 0.0f), SlopeDir).GetSafeNormal();
+		if (N.Z < 0.0f) N = -N;
+		return N.IsNearlyZero() ? FVector::UpVector : N;
 	};
 
 	// 遍历 X 区间：外墙面 (+Y)、内墙面 (-Y)、顶面/底面与简单凸包碰撞
@@ -535,6 +592,12 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 		const float X2F = GetFrontX(X2);
 		const float X1B = GetBackX(X1);
 		const float X2B = GetBackX(X2);
+
+		const float ZTop1 = EvalTopLocalZ(X1);
+		const float ZTop2 = EvalTopLocalZ(X2);
+		const float vTop1 = (ZTop1 + H2) * UVScale;
+		const float vTop2 = (ZTop2 + H2) * UVScale;
+		const FVector SegTopNormal = ComputeTopNormal(X1, ZTop1, X2, ZTop2);
 
 		const float uL = (X1 + HalfLen) * UVScale;
 		const float uR = (X2 + HalfLen) * UVScale;
@@ -559,29 +622,28 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 				AddConvexSubBox(X1F, X2F, X1B, X2B, -H2, LO.B);
 			}
 
-			// 门楣上方墙段
-			if (LO.T < H2 - 0.1f)
+			// 门楣上方墙段（贴合斜顶/山墙）
+			if (LO.T < FMath::Max(ZTop1, ZTop2) - 0.1f)
 			{
+				const float Top1 = FMath::Max(LO.T, ZTop1);
+				const float Top2 = FMath::Max(LO.T, ZTop2);
 				const float vBot = (LO.T + H2) * UVScale;
-				const float vTop = H * UVScale;
 				OuterBuilder.AddQuad(
 					FVector(X1F, HalfT, LO.T), FVector(X2F, HalfT, LO.T),
-					FVector(X2F, HalfT, H2), FVector(X1F, HalfT, H2),
-					NormalFront, FVector2D(uL, vBot), FVector2D(uR, vBot), FVector2D(uR, vTop), FVector2D(uL, vTop));
+					FVector(X2F, HalfT, Top2), FVector(X1F, HalfT, Top1),
+					NormalFront, FVector2D(uL, vBot), FVector2D(uR, vBot), FVector2D(uR, (Top2 + H2) * UVScale), FVector2D(uL, (Top1 + H2) * UVScale));
 				InnerBuilder.AddQuad(
 					FVector(X1B, -HalfT, LO.T), FVector(X2B, -HalfT, LO.T),
-					FVector(X2B, -HalfT, H2), FVector(X1B, -HalfT, H2),
-					NormalBack, FVector2D(uL, vBot), FVector2D(uR, vBot), FVector2D(uR, vTop), FVector2D(uL, vTop));
-				AddConvexSubBox(X1F, X2F, X1B, X2B, LO.T, H2);
+					FVector(X2B, -HalfT, Top2), FVector(X1B, -HalfT, Top1),
+					NormalBack, FVector2D(uL, vBot), FVector2D(uR, vBot), FVector2D(uR, (Top2 + H2) * UVScale), FVector2D(uL, (Top1 + H2) * UVScale));
+				AddConvexSlopedBox(X1F, X2F, X1B, X2B, LO.T, Top1, Top2);
+
+				EdgeBuilder.AddQuad(
+					FVector(X1B, -HalfT, Top1), FVector(X2B, -HalfT, Top2),
+					FVector(X2F, HalfT, Top2), FVector(X1F, HalfT, Top1),
+					SegTopNormal, FVector2D(uL, 0), FVector2D(uR, 0), FVector2D(uR, WallParams.Thickness * UVScale), FVector2D(uL, WallParams.Thickness * UVScale));
 			}
 
-			if (LO.T < H2 - 0.1f)
-			{
-				EdgeBuilder.AddQuad(
-					FVector(X1B, -HalfT, H2), FVector(X2B, -HalfT, H2),
-					FVector(X2F, HalfT, H2), FVector(X1F, HalfT, H2),
-					NormalTop, FVector2D(uL, 0), FVector2D(uR, 0), FVector2D(uR, WallParams.Thickness * UVScale), FVector2D(uL, WallParams.Thickness * UVScale));
-			}
 			if (LO.B > -H2 + 0.1f)
 			{
 				EdgeBuilder.AddQuad(
@@ -592,24 +654,23 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 		}
 		else
 		{
-			const float vTop = H * UVScale;
 			OuterBuilder.AddQuad(
 				FVector(X1F, HalfT, -H2), FVector(X2F, HalfT, -H2),
-				FVector(X2F, HalfT, H2), FVector(X1F, HalfT, H2),
-				NormalFront, FVector2D(uL, 0), FVector2D(uR, 0), FVector2D(uR, vTop), FVector2D(uL, vTop));
+				FVector(X2F, HalfT, ZTop2), FVector(X1F, HalfT, ZTop1),
+				NormalFront, FVector2D(uL, 0), FVector2D(uR, 0), FVector2D(uR, vTop2), FVector2D(uL, vTop1));
 			InnerBuilder.AddQuad(
 				FVector(X1B, -HalfT, -H2), FVector(X2B, -HalfT, -H2),
-				FVector(X2B, -HalfT, H2), FVector(X1B, -HalfT, H2),
-				NormalBack, FVector2D(uL, 0), FVector2D(uR, 0), FVector2D(uR, vTop), FVector2D(uL, vTop));
+				FVector(X2B, -HalfT, ZTop2), FVector(X1B, -HalfT, ZTop1),
+				NormalBack, FVector2D(uL, 0), FVector2D(uR, 0), FVector2D(uR, vTop2), FVector2D(uL, vTop1));
 			EdgeBuilder.AddQuad(
-				FVector(X1B, -HalfT, H2), FVector(X2B, -HalfT, H2),
-				FVector(X2F, HalfT, H2), FVector(X1F, HalfT, H2),
-				NormalTop, FVector2D(uL, 0), FVector2D(uR, 0), FVector2D(uR, WallParams.Thickness * UVScale), FVector2D(uL, WallParams.Thickness * UVScale));
+				FVector(X1B, -HalfT, ZTop1), FVector(X2B, -HalfT, ZTop2),
+				FVector(X2F, HalfT, ZTop2), FVector(X1F, HalfT, ZTop1),
+				SegTopNormal, FVector2D(uL, 0), FVector2D(uR, 0), FVector2D(uR, WallParams.Thickness * UVScale), FVector2D(uL, WallParams.Thickness * UVScale));
 			EdgeBuilder.AddQuad(
 				FVector(X1B, -HalfT, -H2), FVector(X2B, -HalfT, -H2),
 				FVector(X2F, HalfT, -H2), FVector(X1F, HalfT, -H2),
 				NormalBottom, FVector2D(uL, 0), FVector2D(uR, 0), FVector2D(uR, WallParams.Thickness * UVScale), FVector2D(uL, WallParams.Thickness * UVScale));
-			AddConvexSubBox(X1F, X2F, X1B, X2B, -H2, H2);
+			AddConvexSlopedBox(X1F, X2F, X1B, X2B, -H2, ZTop1, ZTop2);
 		}
 	}
 
@@ -948,14 +1009,16 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 	{
 		const float XFront = XEdge + MiterOffset;
 		const float XBack = XEdge - MiterOffset;
+		const float EndTopZ = EvalTopLocalZ(XEdge);
+		const float EndTopV = (EndTopZ + H2) * UVScale;
 		const float vThick = WallParams.Thickness * UVScale;
 		const auto Side = GetSideOpening(XEdge);
 		if (!Side.Key)
 		{
 			EdgeBuilder.AddQuad(
-				FVector(XBack, -HalfT, -H2), FVector(XBack, -HalfT, H2),
-				FVector(XFront, HalfT, H2), FVector(XFront, HalfT, -H2),
-				Normal, FVector2D(0, 0), FVector2D(0, H * UVScale), FVector2D(vThick, H * UVScale), FVector2D(vThick, 0));
+				FVector(XBack, -HalfT, -H2), FVector(XBack, -HalfT, EndTopZ),
+				FVector(XFront, HalfT, EndTopZ), FVector(XFront, HalfT, -H2),
+				Normal, FVector2D(0, 0), FVector2D(0, EndTopV), FVector2D(vThick, EndTopV), FVector2D(vThick, 0));
 		}
 		else
 		{
@@ -968,13 +1031,13 @@ void AWorldCreationWallActor::RebuildStraightMesh()
 					FVector(XFront, HalfT, LO.B), FVector(XFront, HalfT, -H2),
 					Normal, FVector2D(0, 0), FVector2D(0, vB), FVector2D(vThick, vB), FVector2D(vThick, 0));
 			}
-			if (LO.T < H2 - 0.1f)
+			if (LO.T < EndTopZ - 0.1f)
 			{
 				const float vT = (LO.T + H2) * UVScale;
 				EdgeBuilder.AddQuad(
-					FVector(XBack, -HalfT, LO.T), FVector(XBack, -HalfT, H2),
-					FVector(XFront, HalfT, H2), FVector(XFront, HalfT, LO.T),
-					Normal, FVector2D(0, vT), FVector2D(0, H * UVScale), FVector2D(vThick, H * UVScale), FVector2D(vThick, vT));
+					FVector(XBack, -HalfT, LO.T), FVector(XBack, -HalfT, EndTopZ),
+					FVector(XFront, HalfT, EndTopZ), FVector(XFront, HalfT, LO.T),
+					Normal, FVector2D(0, vT), FVector2D(0, EndTopV), FVector2D(vThick, EndTopV), FVector2D(vThick, vT));
 			}
 		}
 	};

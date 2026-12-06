@@ -4,6 +4,7 @@
 
 #include "Toolkits/BaseToolkit.h"
 #include "WorldCreationEditorMode.h"
+#include "WorldCreationMeshBaker.h"
 
 class UWorldCreationSelectTool;
 class UWorldCreationWallTool;
@@ -12,6 +13,7 @@ class UWorldCreationStairTool;
 class UWorldCreationRampTool;
 class UWorldCreationBlockTool;
 class UWorldCreationRailingTool;
+class UWorldCreationRoofTool;
 class UWorldCreationReferenceTool;
 
 /**
@@ -42,10 +44,13 @@ private:
 	UWorldCreationRampTool* GetRampTool() const;
 	UWorldCreationBlockTool* GetBlockTool() const;
 	UWorldCreationRailingTool* GetRailingTool() const;
+	UWorldCreationRoofTool* GetRoofTool() const;
 	UWorldCreationReferenceTool* GetReferenceTool() const;
 
 	TSharedRef<SWidget> BuildWorkPlaneSection();
 	TSharedRef<SWidget> BuildContextActionsSection();
 
 	bool bReplaceOriginalOnBake = false;
+	bool bEnableNaniteOnBake = false;
+	EWorldCreationBakeGrouping BakeGroupingMode = EWorldCreationBakeGrouping::SingleMerged;
 };

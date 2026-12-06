@@ -8,6 +8,7 @@
 #include "Tools/WorldCreationRampTool.h"
 #include "Tools/WorldCreationBlockTool.h"
 #include "Tools/WorldCreationRailingTool.h"
+#include "Tools/WorldCreationRoofTool.h"
 #include "Tools/WorldCreationReferenceTool.h"
 
 #include "InteractiveToolManager.h"
@@ -53,6 +54,7 @@ UWorldCreationStairTool* FWorldCreationEditorModeToolkit::GetStairTool() const {
 UWorldCreationRampTool* FWorldCreationEditorModeToolkit::GetRampTool() const { return Cast<UWorldCreationRampTool>(GetActiveTool()); }
 UWorldCreationBlockTool* FWorldCreationEditorModeToolkit::GetBlockTool() const { return Cast<UWorldCreationBlockTool>(GetActiveTool()); }
 UWorldCreationRailingTool* FWorldCreationEditorModeToolkit::GetRailingTool() const { return Cast<UWorldCreationRailingTool>(GetActiveTool()); }
+UWorldCreationRoofTool* FWorldCreationEditorModeToolkit::GetRoofTool() const { return Cast<UWorldCreationRoofTool>(GetActiveTool()); }
 UWorldCreationReferenceTool* FWorldCreationEditorModeToolkit::GetReferenceTool() const { return Cast<UWorldCreationReferenceTool>(GetActiveTool()); }
 
 void FWorldCreationEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolkitHost, TWeakObjectPtr<UEdMode> InOwningMode)
@@ -477,6 +479,16 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 							return FReply::Handled();
 						})
 					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("SelRoofsBtn", "选屋顶"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->SelectByTypeOnActiveFloor(EBuildActorType::Roof);
+							return FReply::Handled();
+						})
+					]
 				]
 
 				// 建筑拓扑联动快捷区（闭合房间生成地板/天花板、楼梯井挖洞、清楼板洞口）
@@ -565,6 +577,18 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 						.OnClicked_Lambda([this]() -> FReply
 						{
 							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ClearHolesOnSelectedFloor();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("FitWallsToRoofSelBtn", "贴合下方山墙至屋顶"))
+						.Visibility_Lambda([this]() { return (GetSelectTool() && GetSelectTool()->HasSelectedRoof()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.ToolTipText(LOCTEXT("FitWallsToRoofSelTip", "自动将选中屋顶下方的直线墙体设为斜顶/双坡山墙以无缝密封"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->FitWallsToSelectedRoof();
 							return FReply::Handled();
 						})
 					]
@@ -683,34 +707,112 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 					+ SWrapBox::Slot()
 					[
 						SNew(SButton)
-						.Text(LOCTEXT("BakeSelectedBtn", "烘焙选中 StaticMesh"))
-						.IsEnabled_Lambda([this]() { return GetSelectTool() && GetSelectTool()->HasSelection(); })
+						.Text_Lambda([this]()
+						{
+							switch (BakeGroupingMode)
+							{
+							case EWorldCreationBakeGrouping::ByFloor:        return LOCTEXT("BakeGrpFloor", "分组: 按楼层");
+							case EWorldCreationBakeGrouping::ByActorType:    return LOCTEXT("BakeGrpType", "分组: 按类型");
+							case EWorldCreationBakeGrouping::ByFloorAndType: return LOCTEXT("BakeGrpBoth", "分组: 按层+类型");
+							default:                                         return LOCTEXT("BakeGrpSingle", "分组: 单个合并");
+							}
+						})
+						.ToolTipText(LOCTEXT("BakeGrpTip", "点击循环切换烘焙分组策略（单个合并 / 按楼层 / 按类型 / 按楼层与类型）"))
 						.OnClicked_Lambda([this]() -> FReply
 						{
-							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->BakeSelectedToStaticMesh(bReplaceOriginalOnBake);
+							BakeGroupingMode = static_cast<EWorldCreationBakeGrouping>((static_cast<uint8>(BakeGroupingMode) + 1) % 4);
 							return FReply::Handled();
 						})
 					]
 					+ SWrapBox::Slot()
 					[
 						SNew(SButton)
-						.Text(LOCTEXT("BakeAllBtn", "合并全部 StaticMesh"))
+						.Text(LOCTEXT("BakeSelectedBtn", "烘焙选中 StaticMesh"))
+						.IsEnabled_Lambda([this]() { return GetSelectTool() && GetSelectTool()->HasSelection(); })
 						.OnClicked_Lambda([this]() -> FReply
 						{
-							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->BakeAllToStaticMesh(bReplaceOriginalOnBake);
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->BakeSelectedToStaticMesh(bReplaceOriginalOnBake, BakeGroupingMode, bEnableNaniteOnBake);
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("BakeAllBtn", "烘焙全部 StaticMesh"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->BakeAllToStaticMesh(bReplaceOriginalOnBake, BakeGroupingMode, bEnableNaniteOnBake);
 							return FReply::Handled();
 						})
 					]
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
-				.Padding(0.0f, 2.0f, 0.0f, 0.0f)
+				.Padding(0.0f, 2.0f, 0.0f, 2.0f)
 				[
-					SNew(SCheckBox)
-					.IsChecked_Lambda([this]() { return bReplaceOriginalOnBake ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
-					.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) { bReplaceOriginalOnBake = (NewState == ECheckBoxState::Checked); })
+					SNew(SWrapBox)
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(8.0f, 2.0f))
+					+ SWrapBox::Slot()
 					[
-						SNew(STextBlock).Text(LOCTEXT("ReplaceAfterBakeText", "烘焙后替换为 StaticMeshActor（可 Ctrl+Z 撤回）"))
+						SNew(SCheckBox)
+						.IsChecked_Lambda([this]() { return bReplaceOriginalOnBake ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+						.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) { bReplaceOriginalOnBake = (NewState == ECheckBoxState::Checked); })
+						[
+							SNew(STextBlock).Text(LOCTEXT("ReplaceAfterBakeText", "替换为 StaticMeshActor"))
+						]
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SCheckBox)
+						.IsChecked_Lambda([this]() { return bEnableNaniteOnBake ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+						.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) { bEnableNaniteOnBake = (NewState == ECheckBoxState::Checked); })
+						[
+							SNew(STextBlock).Text(LOCTEXT("EnableNaniteBakeText", "启用 Nanite"))
+						]
+					]
+				]
+				// Prefab JSON 模板库 & 白盒关卡体检
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.0f, 4.0f, 0.0f, 0.0f)
+				[
+					SNew(SWrapBox)
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("SavePrefabJsonBtn", "保存为模板 (.json)"))
+						.IsEnabled_Lambda([this]() { return GetSelectTool() && GetSelectTool()->HasSelection(); })
+						.ToolTipText(LOCTEXT("SavePrefabJsonTip", "将当前选中构件归一化原点并导出为可复用白盒 JSON 模板（与 AI 蓝图协议统一）"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->SaveSelectedAsPrefabJson();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("ImportPrefabJsonBtn", "导入白盒模板 (.json)"))
+						.ToolTipText(LOCTEXT("ImportPrefabJsonTip", "从 .json 文件导入白盒模板或 AI 生成关卡至当前活动楼层（可 Ctrl+Z 撤回）"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->ImportPrefabFromJson();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("ValidateLevelBtn", "一键白盒体检"))
+						.ToolTipText(LOCTEXT("ValidateLevelTip", "检查当前关卡超坡度楼梯/坡道、门洞越界、悬空楼梯与退化几何体"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationSelectTool* Tool = GetSelectTool()) Tool->RunLevelValidation();
+							return FReply::Handled();
+						})
 					]
 				]
 			]
@@ -907,27 +1009,71 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 			+ SVerticalBox::Slot()
 			.AutoHeight()
 			[
-				SNew(SWrapBox)
+				SNew(SVerticalBox)
 				.Visibility_Lambda([this]() { return (GetStairTool() || GetRampTool()) ? EVisibility::Visible : EVisibility::Collapsed; })
-				.UseAllottedSize(true)
-				.InnerSlotPadding(FVector2D(4.0f, 4.0f))
-				+ SWrapBox::Slot()
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
 				[
-					SNew(SButton)
-					.Text(LOCTEXT("FitStoryHeightBtn", "一键匹配当前层高"))
-					.ToolTipText(LOCTEXT("FitStoryHeightTip", "将楼梯/坡道高度自动设为当前楼层层高（楼梯同步按 17cm 最佳踏步高推算台阶数）"))
-					.OnClicked_Lambda([this]() -> FReply
-					{
-						if (UWorldCreationStairTool* StairTool = GetStairTool()) StairTool->FitToActiveStoryHeight();
-						else if (UWorldCreationRampTool* RampTool = GetRampTool()) RampTool->FitToActiveStoryHeight();
-						return FReply::Handled();
-					})
+					SNew(SWrapBox)
+					.Visibility_Lambda([this]() { return GetStairTool() ? EVisibility::Visible : EVisibility::Collapsed; })
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetStairTool() && GetStairTool()->GetStairShape() == EWorldCreationStairShape::Straight) ? LOCTEXT("StairStraightOn", "● 直跑") : LOCTEXT("StairStraightOff", "直跑"); })
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationStairTool* T = GetStairTool()) T->SetStairShape(EWorldCreationStairShape::Straight); return FReply::Handled(); })
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetStairTool() && GetStairTool()->GetStairShape() == EWorldCreationStairShape::LShape) ? LOCTEXT("StairLOn", "● L型") : LOCTEXT("StairLOff", "L型"); })
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationStairTool* T = GetStairTool()) T->SetStairShape(EWorldCreationStairShape::LShape); return FReply::Handled(); })
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetStairTool() && GetStairTool()->GetStairShape() == EWorldCreationStairShape::UShape) ? LOCTEXT("StairUOn", "● U型") : LOCTEXT("StairUOff", "U型"); })
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationStairTool* T = GetStairTool()) T->SetStairShape(EWorldCreationStairShape::UShape); return FReply::Handled(); })
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetStairTool() && GetStairTool()->GetStairShape() == EWorldCreationStairShape::Spiral) ? LOCTEXT("StairSpiralOn", "● 旋转") : LOCTEXT("StairSpiralOff", "旋转"); })
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationStairTool* T = GetStairTool()) T->SetStairShape(EWorldCreationStairShape::Spiral); return FReply::Handled(); })
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetStairTool() && GetStairTool()->IsOpenSlabStyle()) ? LOCTEXT("StairOpenOn", "样式: 悬挑折板") : LOCTEXT("StairSolidOn", "样式: 实心落地"); })
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationStairTool* T = GetStairTool()) T->ToggleOpenSlabStyle(); return FReply::Handled(); })
+					]
 				]
-				+ SWrapBox::Slot()
-				.VAlign(VAlign_Center)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
 				[
-					SNew(STextBlock)
-					.Text(LOCTEXT("StairRampHint", "左键拖动生成（超 44.7° 自动标红预警）"))
+					SNew(SWrapBox)
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("FitStoryHeightBtn", "一键匹配当前层高"))
+						.ToolTipText(LOCTEXT("FitStoryHeightTip", "将楼梯/坡道高度自动设为当前楼层层高（楼梯同步按 17cm 最佳踏步高推算台阶数）"))
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationStairTool* StairTool = GetStairTool()) StairTool->FitToActiveStoryHeight();
+							else if (UWorldCreationRampTool* RampTool = GetRampTool()) RampTool->FitToActiveStoryHeight();
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					.VAlign(VAlign_Center)
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("StairRampHint", "左键拖动生成（超 44.7° 自动标红预警）"))
+					]
 				]
 			]
 
@@ -1061,6 +1207,84 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 						if (UWorldCreationRailingTool* Tool = GetRailingTool()) Tool->CancelDrawing();
 						return FReply::Handled();
 					})
+				]
+			]
+
+			// === RoofTool 屋顶快捷操作区 ===
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SVerticalBox)
+				.Visibility_Lambda([this]() { return GetRoofTool() ? EVisibility::Visible : EVisibility::Collapsed; })
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.0f, 0.0f, 0.0f, 4.0f)
+				[
+					SNew(SWrapBox)
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetRoofTool() && GetRoofTool()->GetRoofType() == EWorldCreationRoofType::Gable) ? LOCTEXT("RoofGableOn", "● 双坡人字") : LOCTEXT("RoofGableOff", "双坡人字"); })
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationRoofTool* T = GetRoofTool()) T->SetRoofType(EWorldCreationRoofType::Gable); return FReply::Handled(); })
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetRoofTool() && GetRoofTool()->GetRoofType() == EWorldCreationRoofType::Shed) ? LOCTEXT("RoofShedOn", "● 单坡") : LOCTEXT("RoofShedOff", "单坡"); })
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationRoofTool* T = GetRoofTool()) T->SetRoofType(EWorldCreationRoofType::Shed); return FReply::Handled(); })
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetRoofTool() && GetRoofTool()->GetRoofType() == EWorldCreationRoofType::Hip) ? LOCTEXT("RoofHipOn", "● 四坡") : LOCTEXT("RoofHipOff", "四坡"); })
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationRoofTool* T = GetRoofTool()) T->SetRoofType(EWorldCreationRoofType::Hip); return FReply::Handled(); })
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetRoofTool() && GetRoofTool()->GetRoofType() == EWorldCreationRoofType::FlatParapet) ? LOCTEXT("RoofFlatOn", "● 平顶女儿墙") : LOCTEXT("RoofFlatOff", "平顶女儿墙"); })
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationRoofTool* T = GetRoofTool()) T->SetRoofType(EWorldCreationRoofType::FlatParapet); return FReply::Handled(); })
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SWrapBox)
+					.UseAllottedSize(true)
+					.InnerSlotPadding(FVector2D(4.0f, 4.0f))
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text_Lambda([this]() { return (GetRoofTool() && GetRoofTool()->GetDrawMode() == EWorldCreationRoofDrawMode::Rectangle) ? LOCTEXT("RoofModeRect", "模式: 矩形拉框") : LOCTEXT("RoofModePoly", "模式: 多边形"); })
+						.OnClicked_Lambda([this]() -> FReply
+						{
+							if (UWorldCreationRoofTool* T = GetRoofTool())
+							{
+								T->SetDrawMode(T->GetDrawMode() == EWorldCreationRoofDrawMode::Rectangle ? EWorldCreationRoofDrawMode::Polygon : EWorldCreationRoofDrawMode::Rectangle);
+							}
+							return FReply::Handled();
+						})
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("RoofRot90Btn", "旋转坡向 +90°"))
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationRoofTool* T = GetRoofTool()) T->RotateOrientationBy(90.0f); return FReply::Handled(); })
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("RoofGenFromWallsBtn", "闭合墙体一键生屋顶"))
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationRoofTool* T = GetRoofTool()) T->GenerateRoofsFromClosedWalls(); return FReply::Handled(); })
+					]
+					+ SWrapBox::Slot()
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("RoofFitWallsBtn", "贴合本层下方山墙"))
+						.OnClicked_Lambda([this]() -> FReply { if (UWorldCreationRoofTool* T = GetRoofTool()) T->FitWallsToActiveFloorRoofs(); return FReply::Handled(); })
+					]
 				]
 			]
 

@@ -60,6 +60,7 @@ TSharedRef<FSlateStyleSet> FWorldCreationStyle::Create()
 	Style->Set("WorldCreationEditorMode.RampTool", new IMAGE_BRUSH_SVG(TEXT("Icons/RampTool"), Icon20x20));
 	Style->Set("WorldCreationEditorMode.BlockTool", new IMAGE_BRUSH_SVG(TEXT("Icons/BlockTool"), Icon20x20));
 	Style->Set("WorldCreationEditorMode.RailingTool", new IMAGE_BRUSH_SVG(TEXT("Icons/RailingTool"), Icon20x20));
+	Style->Set("WorldCreationEditorMode.RoofTool", new IMAGE_BRUSH_SVG(TEXT("Icons/RoofTool"), Icon20x20));
 	Style->Set("WorldCreationEditorMode.ReferenceTool", new IMAGE_BRUSH_SVG(TEXT("Icons/ReferenceTool"), Icon20x20));
 
 	return Style;

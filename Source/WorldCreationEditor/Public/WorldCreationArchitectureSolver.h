@@ -4,12 +4,14 @@
 
 #include "CoreMinimal.h"
 #include "WorldCreationWallActor.h"
+#include "WorldCreationRoofActor.h"
 
 class AActor;
 class UWorld;
 class UMaterialInterface;
 class AWorldCreationFloorActor;
 class AWorldCreationRailingActor;
+class AWorldCreationRoofActor;
 
 /**
  * 从闭合墙体拓扑中提取出的单个房间轮廓
@@ -101,5 +103,25 @@ public:
 		float RailingHeight = 105.0f,
 		UMaterialInterface* RailingMaterial = nullptr,
 		bool bOnlyHoles = false,
+		FString* OutStatusMsg = nullptr);
+
+	/** 从闭合墙体一键在墙顶生成屋顶（可选同步贴合下方山墙/斜顶墙），整体包裹在单个 FScopedTransaction 中 */
+	static TArray<AWorldCreationRoofActor*> GenerateRoofsFromClosedWalls(
+		UWorld* World,
+		int32 FloorLevel,
+		float WorkPlaneZ,
+		const FRoofParameters& TemplateParams,
+		bool bAutoFitWalls = true,
+		const TArray<AWorldCreationWallActor*>* OptionalWalls = nullptr,
+		FString* OutStatusMsg = nullptr);
+
+	/**
+	 * 将指定屋顶下方的所有直线墙体自动调整为 Sloped / GablePeak 轮廓以无缝贴合屋顶底面
+	 * 返回调整过的墙体数量
+	 */
+	static int32 FitWallsToRoof(
+		UWorld* World,
+		AWorldCreationRoofActor* RoofActor,
+		bool bWrapTransaction = true,
 		FString* OutStatusMsg = nullptr);
 };

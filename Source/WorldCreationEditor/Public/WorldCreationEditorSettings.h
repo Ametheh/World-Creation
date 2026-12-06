@@ -5,7 +5,9 @@
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
 #include "WorldCreationWallActor.h"
+#include "WorldCreationStairActor.h"
 #include "WorldCreationBlockActor.h"
+#include "WorldCreationRoofActor.h"
 #include "WorldCreationEditorSettings.generated.h"
 
 /**
@@ -169,6 +171,33 @@ public:
 	int32 FloorSnapThreshold = 30;
 
 	UPROPERTY(Config)
+	EWorldCreationStairShape StairShape = EWorldCreationStairShape::Straight;
+
+	UPROPERTY(Config)
+	EWorldCreationStairStyle StairStyle = EWorldCreationStairStyle::Solid;
+
+	UPROPERTY(Config)
+	int32 StairSlabThickness = 18;
+
+	UPROPERTY(Config)
+	bool bStairTurnRight = true;
+
+	UPROPERTY(Config)
+	int32 StairLandingDepth = 120;
+
+	UPROPERTY(Config)
+	int32 StairWellGap = 30;
+
+	UPROPERTY(Config)
+	int32 StairInnerRadius = 25;
+
+	UPROPERTY(Config)
+	int32 StairSweepAngle = 270;
+
+	UPROPERTY(Config)
+	bool bStairClockwise = true;
+
+	UPROPERTY(Config)
 	int32 StairWidth = 120;
 
 	UPROPERTY(Config)
@@ -225,6 +254,34 @@ public:
 	UPROPERTY(Config)
 	bool bRailingBottomRail = false;
 
+	// === 屋顶工具记忆 ===
+	UPROPERTY(Config)
+	int32 RoofDrawMode = 0;
+
+	UPROPERTY(Config)
+	EWorldCreationRoofType RoofType = EWorldCreationRoofType::Gable;
+
+	UPROPERTY(Config)
+	int32 RoofPitchAngle = 30;
+
+	UPROPERTY(Config)
+	int32 RoofOrientationYaw = 0;
+
+	UPROPERTY(Config)
+	int32 RoofOverhang = 40;
+
+	UPROPERTY(Config)
+	int32 RoofThickness = 20;
+
+	UPROPERTY(Config)
+	int32 RoofParapetHeight = 100;
+
+	UPROPERTY(Config)
+	int32 RoofParapetThickness = 20;
+
+	UPROPERTY(Config)
+	bool bRoofAutoFitWalls = true;
+
 	// === 材质软路径持久化 ===
 	UPROPERTY(Config)
 	FSoftObjectPath WallMaterialPath;
@@ -249,6 +306,12 @@ public:
 
 	UPROPERTY(Config)
 	FSoftObjectPath RailingMaterialPath;
+
+	UPROPERTY(Config)
+	FSoftObjectPath RoofMaterialPath;
+
+	UPROPERTY(Config)
+	FSoftObjectPath RoofFasciaMaterialPath;
 
 	// === 分楼层参考平面图绑定 ===
 	UPROPERTY(Config)

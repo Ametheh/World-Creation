@@ -8,8 +8,12 @@
 #include "WorldCreationFloorActor.h"
 #include "WorldCreationBlockActor.h"
 #include "WorldCreationRailingActor.h"
+#include "WorldCreationRoofActor.h"
 #include "WorldCreationMeshBaker.h"
 #include "WorldCreationArchitectureSolver.h"
+#include "WorldCreationSubsystem.h"
+#include "DesktopPlatformModule.h"
+#include "IDesktopPlatform.h"
 #include "InteractiveToolManager.h"
 #include "ToolBuilderUtil.h"
 #include "BaseBehaviors/ClickDragBehavior.h"
@@ -356,6 +360,10 @@ void UWorldCreationSelectTool::OnGizmoTransformChanged(UTransformProxy* Proxy, F
 	{
 		Railing->SyncParametersFromActorTransform();
 	}
+	else if (AWorldCreationRoofActor* Roof = Cast<AWorldCreationRoofActor>(SelectedActor))
+	{
+		Roof->SyncParametersFromActorTransform();
+	}
 
 	SyncParamsFromSelectedActor();
 	RefreshAnchors();
@@ -457,6 +465,7 @@ void UWorldCreationSelectTool::UpdateSelectionState()
 	SelectedFloor = nullptr;
 	SelectedBlock = nullptr;
 	SelectedRailing = nullptr;
+	SelectedRoof = nullptr;
 	SelectedActor = SelectedActors.Num() > 0 ? SelectedActors.Last().Get() : nullptr;
 	SelectedType = EBuildActorType::None;
 
@@ -466,6 +475,7 @@ void UWorldCreationSelectTool::UpdateSelectionState()
 	bool bHasFloor = false;
 	bool bHasBlock = false;
 	bool bHasRailing = false;
+	bool bHasRoof = false;
 
 	for (const TObjectPtr<AActor>& Ptr : SelectedActors)
 	{
@@ -476,6 +486,7 @@ void UWorldCreationSelectTool::UpdateSelectionState()
 		else if (AWorldCreationFloorActor* F = Cast<AWorldCreationFloorActor>(Act)) { bHasFloor = true; SelectedFloor = F; }
 		else if (AWorldCreationBlockActor* B = Cast<AWorldCreationBlockActor>(Act)) { bHasBlock = true; SelectedBlock = B; }
 		else if (AWorldCreationRailingActor* Rl = Cast<AWorldCreationRailingActor>(Act)) { bHasRailing = true; SelectedRailing = Rl; }
+		else if (AWorldCreationRoofActor* Rf = Cast<AWorldCreationRoofActor>(Act)) { bHasRoof = true; SelectedRoof = Rf; }
 	}
 
 	if (Cast<AWorldCreationWallActor>(SelectedActor)) SelectedType = EBuildActorType::Wall;
@@ -484,6 +495,7 @@ void UWorldCreationSelectTool::UpdateSelectionState()
 	else if (Cast<AWorldCreationFloorActor>(SelectedActor)) SelectedType = EBuildActorType::Floor;
 	else if (Cast<AWorldCreationBlockActor>(SelectedActor)) SelectedType = EBuildActorType::Block;
 	else if (Cast<AWorldCreationRailingActor>(SelectedActor)) SelectedType = EBuildActorType::Railing;
+	else if (Cast<AWorldCreationRoofActor>(SelectedActor)) SelectedType = EBuildActorType::Roof;
 
 	if (Properties)
 	{
@@ -493,6 +505,7 @@ void UWorldCreationSelectTool::UpdateSelectionState()
 		Properties->bHasFloorSelected = bHasFloor;
 		Properties->bHasBlockSelected = bHasBlock;
 		Properties->bHasRailingSelected = bHasRailing;
+		Properties->bHasRoofSelected = bHasRoof;
 		Properties->bHasAnySelected = SelectedActors.Num() > 0;
 		Properties->bSelectedWallIsCurved = (SelectedWall != nullptr && SelectedWall->IsCurvedWall());
 		Properties->SelectedCount = SelectedActors.Num();
@@ -536,11 +549,23 @@ void UWorldCreationSelectTool::SyncParamsFromSelectedActor()
 		Properties->bWallIsCurved = P.bIsCurved;
 		Properties->WallCurveArcOffset = FMath::RoundToInt(P.CurveArcOffset);
 		Properties->WallArcSegments = P.ArcSegments;
+		Properties->WallTopProfile = P.TopProfile;
+		Properties->WallEndHeight = FMath::RoundToInt(P.EndHeight);
+		Properties->WallPeakOffsetRatio = P.PeakOffsetRatio;
+		Properties->WallPeakHeight = FMath::RoundToInt(P.PeakHeight);
 		Properties->WallLength = SelectedWall->GetWallArcLength();
 	}
 	if (SelectedStair && IsValid(SelectedStair))
 	{
 		const FStairParameters& P = SelectedStair->GetStairParameters();
+		Properties->StairShape = P.Shape;
+		Properties->StairStyle = P.Style;
+		Properties->StairSlabThickness = FMath::RoundToInt(P.SlabThickness);
+		Properties->bStairTurnRight = P.bTurnRight;
+		Properties->StairLandingDepth = FMath::RoundToInt(P.LandingDepth);
+		Properties->StairWellGap = FMath::RoundToInt(P.WellGap);
+		Properties->StairOuterRadius = FMath::RoundToInt(P.OuterRadius);
+		Properties->StairSweepAngle = FMath::RoundToInt(P.TotalSweepAngle);
 		Properties->StairWidth = FMath::RoundToInt(P.Width);
 		Properties->StairHeight = FMath::RoundToInt(P.TotalHeight);
 		Properties->StepCount = P.StepCount;
@@ -581,6 +606,19 @@ void UWorldCreationSelectTool::SyncParamsFromSelectedActor()
 		Properties->bRailingMiddleRail = P.bIncludeMiddleRail;
 		Properties->bRailingBottomRail = P.bIncludeBottomRail;
 		Properties->RailingMaterial = P.RailingMaterial;
+	}
+	if (SelectedRoof && IsValid(SelectedRoof))
+	{
+		const FRoofParameters& P = SelectedRoof->GetRoofParameters();
+		Properties->RoofType = P.RoofType;
+		Properties->RoofBaseZ = FMath::RoundToInt(P.BaseZ);
+		Properties->RoofPitchAngle = FMath::RoundToInt(P.PitchAngle);
+		Properties->RoofOrientationYaw = FMath::RoundToInt(P.OrientationYaw);
+		Properties->RoofOverhang = FMath::RoundToInt(P.Overhang);
+		Properties->RoofThickness = FMath::RoundToInt(P.RoofThickness);
+		Properties->RoofParapetHeight = FMath::RoundToInt(P.ParapetHeight);
+		Properties->RoofMaterial = P.RoofMaterial;
+		Properties->RoofFasciaMaterial = P.FasciaMaterial;
 	}
 }
 
@@ -1288,6 +1326,7 @@ void UWorldCreationSelectTool::SelectByTypeOnActiveFloor(EBuildActorType TargetT
 		case EBuildActorType::Ramp:    bMatch = Act->IsA<AWorldCreationRampActor>(); break;
 		case EBuildActorType::Block:   bMatch = Act->IsA<AWorldCreationBlockActor>(); break;
 		case EBuildActorType::Railing: bMatch = Act->IsA<AWorldCreationRailingActor>(); break;
+		case EBuildActorType::Roof:    bMatch = Act->IsA<AWorldCreationRoofActor>(); break;
 		default: break;
 		}
 
@@ -1652,7 +1691,7 @@ bool UWorldCreationSelectTool::DeleteSelectedOpening()
 	return true;
 }
 
-bool UWorldCreationSelectTool::BakeSelectedToStaticMesh(bool bReplaceOriginal)
+bool UWorldCreationSelectTool::BakeSelectedToStaticMesh(bool bReplaceOriginal, EWorldCreationBakeGrouping Grouping, bool bEnableNanite)
 {
 	if (!TargetWorld || SelectedActors.Num() == 0)
 	{
@@ -1673,57 +1712,163 @@ bool UWorldCreationSelectTool::BakeSelectedToStaticMesh(bool bReplaceOriginal)
 	Opts.DefaultAssetName = (Targets.Num() == 1)
 		? FString::Printf(TEXT("SM_%s"), *Targets[0]->GetActorLabel())
 		: TEXT("SM_WhiteboxSelection");
+	Opts.Grouping = Grouping;
+	Opts.bEnableNanite = bEnableNanite;
 	Opts.bReplaceOriginalActors = bReplaceOriginal;
 
-	FString ErrorMsg;
-	if (UStaticMesh* BakedMesh = FWorldCreationMeshBaker::BakeActorsToStaticMesh(TargetWorld, Targets, Opts, &ErrorMsg))
+	FString StatusMsg;
+	TArray<UStaticMesh*> BakedMeshes = FWorldCreationMeshBaker::BakeActorsGrouped(TargetWorld, Targets, Opts, &StatusMsg);
+	if (BakedMeshes.Num() > 0)
 	{
 		if (bReplaceOriginal)
 		{
 			DeselectAll();
 			RefreshAnchors();
 		}
-		if (Properties)
-		{
-			Properties->StatusText = FString::Printf(TEXT("已烘焙 %d 个构件为 StaticMesh：%s"), Targets.Num(), *BakedMesh->GetName());
-		}
+		if (Properties) Properties->StatusText = StatusMsg;
 		return true;
 	}
-	if (Properties && !ErrorMsg.IsEmpty())
-	{
-		Properties->StatusText = ErrorMsg;
-	}
+	if (Properties && !StatusMsg.IsEmpty()) Properties->StatusText = StatusMsg;
 	return false;
 }
 
-bool UWorldCreationSelectTool::BakeAllToStaticMesh(bool bReplaceOriginal)
+bool UWorldCreationSelectTool::BakeAllToStaticMesh(bool bReplaceOriginal, EWorldCreationBakeGrouping Grouping, bool bEnableNanite)
 {
 	if (!TargetWorld) return false;
 
 	TArray<AActor*> AllActors = FWorldCreationMeshBaker::GatherAllWorldCreationActors(TargetWorld);
 	FWorldCreationBakeOptions Opts;
 	Opts.DefaultAssetName = TEXT("SM_WhiteboxLevel");
+	Opts.Grouping = Grouping;
+	Opts.bEnableNanite = bEnableNanite;
 	Opts.bReplaceOriginalActors = bReplaceOriginal;
 
-	FString ErrorMsg;
-	if (UStaticMesh* BakedMesh = FWorldCreationMeshBaker::BakeActorsToStaticMesh(TargetWorld, AllActors, Opts, &ErrorMsg))
+	FString StatusMsg;
+	TArray<UStaticMesh*> BakedMeshes = FWorldCreationMeshBaker::BakeActorsGrouped(TargetWorld, AllActors, Opts, &StatusMsg);
+	if (BakedMeshes.Num() > 0)
 	{
 		if (bReplaceOriginal)
 		{
 			DeselectAll();
 			RefreshAnchors();
 		}
+		if (Properties) Properties->StatusText = StatusMsg;
+		return true;
+	}
+	if (Properties && !StatusMsg.IsEmpty()) Properties->StatusText = StatusMsg;
+	return false;
+}
+
+bool UWorldCreationSelectTool::FitWallsToSelectedRoof()
+{
+	if (!TargetWorld || !SelectedRoof || !IsValid(SelectedRoof)) return false;
+	FString Msg;
+	const int32 Fitted = FWorldCreationArchitectureSolver::FitWallsToRoof(TargetWorld, SelectedRoof, true, &Msg);
+	if (Properties) Properties->StatusText = Msg;
+	return Fitted > 0;
+}
+
+bool UWorldCreationSelectTool::SaveSelectedAsPrefabJson()
+{
+	if (!GEditor || SelectedActors.Num() == 0) return false;
+	IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
+	if (!DesktopPlatform) return false;
+
+	TArray<FString> OutFiles;
+	const void* ParentWindow = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr);
+	const bool bPicked = DesktopPlatform->SaveFileDialog(
+		ParentWindow,
+		TEXT("保存白盒模板 / JSON 蓝图"),
+		FPaths::ProjectSavedDir(),
+		TEXT("WhiteboxPrefab.json"),
+		TEXT("WorldCreation Blueprint (*.json)|*.json"),
+		EFileDialogFlags::None,
+		OutFiles);
+
+	if (!bPicked || OutFiles.Num() == 0) return false;
+
+	UWorldCreationSubsystem* Subsys = GEditor->GetEditorSubsystem<UWorldCreationSubsystem>();
+	if (!Subsys) return false;
+
+	TArray<AActor*> Targets;
+	for (const TObjectPtr<AActor>& Ptr : SelectedActors)
+	{
+		if (Ptr.Get() && IsValid(Ptr.Get())) Targets.Add(Ptr.Get());
+	}
+
+	const bool bOk = Subsys->SaveActorsToJsonFile(Targets, OutFiles[0], true);
+	if (Properties)
+	{
+		Properties->StatusText = bOk
+			? FString::Printf(TEXT("已保存 %d 个构件为 JSON 模板：%s"), Targets.Num(), *FPaths::GetCleanFilename(OutFiles[0]))
+			: TEXT("保存 JSON 模板失败");
+	}
+	return bOk;
+}
+
+bool UWorldCreationSelectTool::ImportPrefabFromJson()
+{
+	if (!GEditor) return false;
+	IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
+	if (!DesktopPlatform) return false;
+
+	TArray<FString> OutFiles;
+	const void* ParentWindow = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr);
+	const bool bPicked = DesktopPlatform->OpenFileDialog(
+		ParentWindow,
+		TEXT("导入白盒模板 / JSON 蓝图"),
+		FPaths::ProjectSavedDir(),
+		TEXT(""),
+		TEXT("WorldCreation Blueprint (*.json)|*.json"),
+		EFileDialogFlags::None,
+		OutFiles);
+
+	if (!bPicked || OutFiles.Num() == 0) return false;
+
+	UWorldCreationSubsystem* Subsys = GEditor->GetEditorSubsystem<UWorldCreationSubsystem>();
+	if (!Subsys) return false;
+
+	const FVector ImportOffset(0.0f, 0.0f, ParentMode ? ParentMode->GetActiveWorkPlaneZ() : 0.0f);
+	const int32 FloorOffset = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+	TArray<AActor*> Imported = Subsys->ImportBlueprintFromJsonFile(OutFiles[0], ImportOffset, 0.0f, FloorOffset);
+
+	if (Imported.Num() > 0)
+	{
+		SelectedActors.Reset();
+		for (AActor* Act : Imported) SelectedActors.Add(Act);
+		UpdateSelectionState();
+		RefreshAnchors();
 		if (Properties)
 		{
-			Properties->StatusText = FString::Printf(TEXT("已合并全部 %d 个白盒构件为：%s"), AllActors.Num(), *BakedMesh->GetName());
+			Properties->StatusText = FString::Printf(TEXT("已导入白盒模板（共 %d 个构件，可直接使用 Gizmo 定位）"), Imported.Num());
 		}
 		return true;
 	}
-	if (Properties && !ErrorMsg.IsEmpty())
-	{
-		Properties->StatusText = ErrorMsg;
-	}
+	if (Properties) Properties->StatusText = TEXT("导入 JSON 模板失败或文件无有效构件");
 	return false;
+}
+
+void UWorldCreationSelectTool::RunLevelValidation()
+{
+	if (!GEditor) return;
+	UWorldCreationSubsystem* Subsys = GEditor->GetEditorSubsystem<UWorldCreationSubsystem>();
+	if (!Subsys) return;
+
+	FString ReportJson;
+	const FWorldCreationValidationReport Report = Subsys->ValidateLevelLayout(ReportJson);
+	if (Properties)
+	{
+		if (Report.ErrorCount == 0 && Report.WarningCount == 0)
+		{
+			Properties->StatusText = FString::Printf(TEXT("白盒体检通过！共检查 %d 个构件，未发现错误或警告"), Report.TotalActorsChecked);
+		}
+		else
+		{
+			const FString FirstMsg = Report.Issues.Num() > 0 ? Report.Issues[0].Message : TEXT("");
+			Properties->StatusText = FString::Printf(TEXT("体检发现 %d 错误 / %d 警告（共 %d 构件）首项：%s"),
+				Report.ErrorCount, Report.WarningCount, Report.TotalActorsChecked, *FirstMsg);
+		}
+	}
 }
 
 bool UWorldCreationSelectTool::IsDoorModeEnabled() const
@@ -2202,6 +2347,22 @@ void UWorldCreationSelectTool::Render(IToolsContextRenderAPI* RenderAPI)
 				}
 			}
 		}
+		else if (AWorldCreationRoofActor* Rf = Cast<AWorldCreationRoofActor>(Act))
+		{
+			const TArray<FVector>& Verts = Rf->GetBaseVertices();
+			const float BaseZ = Rf->GetRoofParameters().BaseZ;
+			for (int32 i = 0; i < Verts.Num(); ++i)
+			{
+				const FVector& A = Verts[i];
+				const FVector& B = Verts[(i + 1) % Verts.Num()];
+				PDI->DrawLine(FVector(A.X, A.Y, BaseZ), FVector(B.X, B.Y, BaseZ), Cyan, SDPG_Foreground, 3.0f, 0.0f, true);
+			}
+			FVector RidgeA, RidgeB;
+			if (Rf->GetRidgeSegmentWorld(RidgeA, RidgeB))
+			{
+				PDI->DrawLine(RidgeA, RidgeB, FColor::Yellow, SDPG_Foreground, 3.5f, 0.0f, true);
+			}
+		}
 	}
 }
 
@@ -2379,7 +2540,11 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallLeafMaterial) ||
 		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bWallIsCurved) ||
 		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallCurveArcOffset) ||
-		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallArcSegments))
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallArcSegments) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallTopProfile) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallEndHeight) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallPeakOffsetRatio) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallPeakHeight))
 	{
 		FScopedTransaction Transaction(LOCTEXT("BatchModifyWallTransaction", "批量修改墙体参数"));
 		for (const TObjectPtr<AActor>& Ptr : SelectedActors)
@@ -2398,6 +2563,10 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bWallIsCurved)) P.bIsCurved = Properties->bWallIsCurved;
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallCurveArcOffset)) P.CurveArcOffset = static_cast<float>(Properties->WallCurveArcOffset);
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallArcSegments)) P.ArcSegments = Properties->WallArcSegments;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallTopProfile)) P.TopProfile = Properties->WallTopProfile;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallEndHeight)) P.EndHeight = static_cast<float>(Properties->WallEndHeight);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallPeakOffsetRatio)) P.PeakOffsetRatio = Properties->WallPeakOffsetRatio;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallPeakHeight)) P.PeakHeight = static_cast<float>(Properties->WallPeakHeight);
 				W->SetWallParameters(P);
 				if (TargetWorld) AWorldCreationWallActor::UpdateWallAndNeighbors(W, TargetWorld);
 			}
@@ -2411,7 +2580,15 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 	}
 
 	// 批量修改已选中的楼梯参数
-	if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairWidth) ||
+	if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairShape) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairStyle) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairSlabThickness) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bStairTurnRight) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairLandingDepth) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairWellGap) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairOuterRadius) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairSweepAngle) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairWidth) ||
 		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairHeight) ||
 		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StepCount) ||
 		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairMaterial))
@@ -2423,6 +2600,14 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 			{
 				S->Modify();
 				FStairParameters P = S->GetStairParameters();
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairShape)) P.Shape = Properties->StairShape;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairStyle)) P.Style = Properties->StairStyle;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairSlabThickness)) P.SlabThickness = static_cast<float>(Properties->StairSlabThickness);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bStairTurnRight)) P.bTurnRight = Properties->bStairTurnRight;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairLandingDepth)) P.LandingDepth = static_cast<float>(Properties->StairLandingDepth);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairWellGap)) P.WellGap = static_cast<float>(Properties->StairWellGap);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairOuterRadius)) P.OuterRadius = static_cast<float>(Properties->StairOuterRadius);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairSweepAngle)) P.TotalSweepAngle = static_cast<float>(Properties->StairSweepAngle);
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairWidth)) P.Width = static_cast<float>(Properties->StairWidth);
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StairHeight)) P.TotalHeight = static_cast<float>(Properties->StairHeight);
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, StepCount)) P.StepCount = Properties->StepCount;
@@ -2528,6 +2713,39 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bRailingBottomRail)) P.bIncludeBottomRail = Properties->bRailingBottomRail;
 				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RailingMaterial)) P.RailingMaterial = Properties->RailingMaterial;
 				Rl->SetRailingParameters(P);
+			}
+		}
+		return;
+	}
+
+	// 批量修改已选中的屋顶参数
+	if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofType) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofBaseZ) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofPitchAngle) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofOrientationYaw) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofOverhang) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofThickness) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofParapetHeight) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofMaterial) ||
+		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofFasciaMaterial))
+	{
+		FScopedTransaction Transaction(LOCTEXT("BatchModifyRoofTransaction", "批量修改屋顶参数"));
+		for (const TObjectPtr<AActor>& Ptr : SelectedActors)
+		{
+			if (AWorldCreationRoofActor* Rf = Cast<AWorldCreationRoofActor>(Ptr.Get()))
+			{
+				Rf->Modify();
+				FRoofParameters P = Rf->GetRoofParameters();
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofType)) P.RoofType = Properties->RoofType;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofBaseZ)) P.BaseZ = static_cast<float>(Properties->RoofBaseZ);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofPitchAngle)) P.PitchAngle = static_cast<float>(Properties->RoofPitchAngle);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofOrientationYaw)) P.OrientationYaw = static_cast<float>(Properties->RoofOrientationYaw);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofOverhang)) P.Overhang = static_cast<float>(Properties->RoofOverhang);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofThickness)) P.RoofThickness = static_cast<float>(Properties->RoofThickness);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofParapetHeight)) P.ParapetHeight = static_cast<float>(Properties->RoofParapetHeight);
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofMaterial)) P.RoofMaterial = Properties->RoofMaterial;
+				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, RoofFasciaMaterial)) P.FasciaMaterial = Properties->RoofFasciaMaterial;
+				Rf->SetRoofParameters(P);
 			}
 		}
 		return;

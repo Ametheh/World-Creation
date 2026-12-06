@@ -23,6 +23,7 @@
 #include "WorldCreationRampActor.h"
 #include "WorldCreationBlockActor.h"
 #include "WorldCreationRailingActor.h"
+#include "WorldCreationRoofActor.h"
 
 #include "Tools/WorldCreationReferenceTool.h"
 #include "Tools/WorldCreationSelectTool.h"
@@ -32,6 +33,7 @@
 #include "Tools/WorldCreationRampTool.h"
 #include "Tools/WorldCreationBlockTool.h"
 #include "Tools/WorldCreationRailingTool.h"
+#include "Tools/WorldCreationRoofTool.h"
 
 #define LOCTEXT_NAMESPACE "WorldCreationEditorMode"
 
@@ -44,6 +46,7 @@ FString UWorldCreationEditorMode::StairToolName = TEXT("WorldCreation_StairTool"
 FString UWorldCreationEditorMode::RampToolName = TEXT("WorldCreation_RampTool");
 FString UWorldCreationEditorMode::BlockToolName = TEXT("WorldCreation_BlockTool");
 FString UWorldCreationEditorMode::RailingToolName = TEXT("WorldCreation_RailingTool");
+FString UWorldCreationEditorMode::RoofToolName = TEXT("WorldCreation_RoofTool");
 FString UWorldCreationEditorMode::ReferenceToolName = TEXT("WorldCreation_ReferenceTool");
 
 UWorldCreationEditorMode::UWorldCreationEditorMode()
@@ -107,6 +110,10 @@ void UWorldCreationEditorMode::Enter()
 	UWorldCreationRailingToolBuilder* RailingToolBuilder = NewObject<UWorldCreationRailingToolBuilder>(this);
 	RailingToolBuilder->SetParentMode(this);
 	RegisterTool(Commands.RailingTool, RailingToolName, RailingToolBuilder);
+
+	UWorldCreationRoofToolBuilder* RoofToolBuilder = NewObject<UWorldCreationRoofToolBuilder>(this);
+	RoofToolBuilder->SetParentMode(this);
+	RegisterTool(Commands.RoofTool, RoofToolName, RoofToolBuilder);
 
 	UWorldCreationReferenceToolBuilder* RefToolBuilder = NewObject<UWorldCreationReferenceToolBuilder>(this);
 	RefToolBuilder->SetParentMode(this);
@@ -230,6 +237,10 @@ void UWorldCreationEditorMode::SetActiveFloorLevel(int32 NewLevel)
 		{
 			FloorTool->SyncHeightFromWorkPlane();
 		}
+		else if (UWorldCreationRoofTool* RoofTool = Cast<UWorldCreationRoofTool>(ActiveTool))
+		{
+			RoofTool->SyncHeightFromWorkPlane();
+		}
 		else if (UWorldCreationReferenceTool* RefTool = Cast<UWorldCreationReferenceTool>(ActiveTool))
 		{
 			RefTool->SyncActiveFloorBinding();
@@ -249,9 +260,14 @@ void UWorldCreationEditorMode::SetStoryHeight(float NewHeight)
 	SaveSettingsToConfig();
 	if (UInteractiveToolManager* ToolMgr = GetToolManager())
 	{
-		if (UWorldCreationFloorTool* FloorTool = Cast<UWorldCreationFloorTool>(ToolMgr->GetActiveTool(EToolSide::Left)))
+		UInteractiveTool* ActiveTool = ToolMgr->GetActiveTool(EToolSide::Left);
+		if (UWorldCreationFloorTool* FloorTool = Cast<UWorldCreationFloorTool>(ActiveTool))
 		{
 			FloorTool->SyncHeightFromWorkPlane();
+		}
+		else if (UWorldCreationRoofTool* RoofTool = Cast<UWorldCreationRoofTool>(ActiveTool))
+		{
+			RoofTool->SyncHeightFromWorkPlane();
 		}
 	}
 }
@@ -313,6 +329,11 @@ int32 UWorldCreationEditorMode::GetActorFloorLevel(const AActor* Actor, bool& bO
 	{
 		bOutIsBuildActor = true;
 		return Railing->GetFloorLevel();
+	}
+	if (const AWorldCreationRoofActor* Roof = Cast<AWorldCreationRoofActor>(Actor))
+	{
+		bOutIsBuildActor = true;
+		return Roof->GetFloorLevel();
 	}
 	return 0;
 }
@@ -437,6 +458,10 @@ void UWorldCreationEditorMode::HandleConfirmAction()
 	{
 		RailingTool->FinishCurrentChain();
 	}
+	else if (UWorldCreationRoofTool* RoofTool = Cast<UWorldCreationRoofTool>(ActiveTool))
+	{
+		RoofTool->TriggerClosePolygon();
+	}
 }
 
 void UWorldCreationEditorMode::HandleCancelAction()
@@ -469,6 +494,10 @@ void UWorldCreationEditorMode::HandleCancelAction()
 	{
 		RailingTool->CancelDrawing();
 	}
+	else if (UWorldCreationRoofTool* RoofTool = Cast<UWorldCreationRoofTool>(ActiveTool))
+	{
+		RoofTool->CancelDrawing();
+	}
 	else if (UWorldCreationReferenceTool* RefTool = Cast<UWorldCreationReferenceTool>(ActiveTool))
 	{
 		RefTool->CancelCalibration();
@@ -496,6 +525,10 @@ void UWorldCreationEditorMode::HandleUndoLastStepAction()
 	else if (UWorldCreationRailingTool* RailingTool = Cast<UWorldCreationRailingTool>(ActiveTool))
 	{
 		RailingTool->UndoLastSegment();
+	}
+	else if (UWorldCreationRoofTool* RoofTool = Cast<UWorldCreationRoofTool>(ActiveTool))
+	{
+		RoofTool->RemoveLastVertex();
 	}
 	else if (UWorldCreationSelectTool* SelectTool = Cast<UWorldCreationSelectTool>(ActiveTool))
 	{
@@ -544,6 +577,7 @@ FName UWorldCreationEditorMode::ComputeActorFolderPath(const AActor* Actor)
 	else if (Actor->IsA<AWorldCreationRampActor>()) CategoryStr = TEXT("Ramps");
 	else if (Actor->IsA<AWorldCreationBlockActor>()) CategoryStr = TEXT("Blocks");
 	else if (Actor->IsA<AWorldCreationRailingActor>()) CategoryStr = TEXT("Railings");
+	else if (Actor->IsA<AWorldCreationRoofActor>()) CategoryStr = TEXT("Roofs");
 
 	return FName(*FString::Printf(TEXT("WorldCreation/%s/%s"), *FloorStr, *CategoryStr));
 }
@@ -707,6 +741,23 @@ AActor* UWorldCreationEditorMode::CloneBuildActor(
 			Cloned = NewRailing;
 		}
 	}
+	else if (const AWorldCreationRoofActor* SrcRoof = Cast<AWorldCreationRoofActor>(SourceActor))
+	{
+		FRoofParameters P = SrcRoof->GetRoofParameters();
+		P.BaseZ += Offset.Z;
+		P.FloorLevel = TargetFloorLevel;
+		TArray<FVector> NewVerts = SrcRoof->GetBaseVertices();
+		for (FVector& V : NewVerts) { V += Offset; }
+		if (AWorldCreationRoofActor* NewRoof = World->SpawnActor<AWorldCreationRoofActor>(
+			AWorldCreationRoofActor::StaticClass(), FTransform(SrcRoof->GetRoofCenter() + Offset), SpawnParams))
+		{
+			NewRoof->Modify();
+			NewRoof->SetRoofParameters(P);
+			NewRoof->SetBaseVertices(NewVerts);
+			NewRoof->SetActorLabel(BaseLabel + TEXT("_Copy"));
+			Cloned = NewRoof;
+		}
+	}
 
 	if (Cloned && Mode)
 	{
@@ -821,6 +872,15 @@ void UWorldCreationEditorMode::LoadSettingsFromConfig()
 	SavedFloorSnapToWallTops = Settings->bFloorSnapToWallTops;
 	SavedFloorSnapThreshold = Settings->FloorSnapThreshold;
 
+	SavedStairShape = Settings->StairShape;
+	SavedStairStyle = Settings->StairStyle;
+	SavedStairSlabThickness = Settings->StairSlabThickness;
+	SavedStairTurnRight = Settings->bStairTurnRight;
+	SavedStairLandingDepth = Settings->StairLandingDepth;
+	SavedStairWellGap = Settings->StairWellGap;
+	SavedStairInnerRadius = Settings->StairInnerRadius;
+	SavedStairSweepAngle = Settings->StairSweepAngle;
+	SavedStairClockwise = Settings->bStairClockwise;
 	SavedStairWidth = Settings->StairWidth;
 	SavedStairHeight = Settings->StairHeight;
 	SavedStepCount = Settings->StairStepCount;
@@ -843,6 +903,16 @@ void UWorldCreationEditorMode::LoadSettingsFromConfig()
 	SavedRailingMiddleRail = Settings->bRailingMiddleRail;
 	SavedRailingBottomRail = Settings->bRailingBottomRail;
 
+	SavedRoofDrawMode = Settings->RoofDrawMode;
+	SavedRoofType = Settings->RoofType;
+	SavedRoofPitchAngle = Settings->RoofPitchAngle;
+	SavedRoofOrientationYaw = Settings->RoofOrientationYaw;
+	SavedRoofOverhang = Settings->RoofOverhang;
+	SavedRoofThickness = Settings->RoofThickness;
+	SavedRoofParapetHeight = Settings->RoofParapetHeight;
+	SavedRoofParapetThickness = Settings->RoofParapetThickness;
+	SavedRoofAutoFitWalls = Settings->bRoofAutoFitWalls;
+
 	auto LoadMatPath = [](const FSoftObjectPath& Path) -> UMaterialInterface*
 	{
 		return Path.IsValid() ? Cast<UMaterialInterface>(Path.TryLoad()) : nullptr;
@@ -855,6 +925,8 @@ void UWorldCreationEditorMode::LoadSettingsFromConfig()
 	SavedRampMaterial = LoadMatPath(Settings->RampMaterialPath);
 	SavedBlockMaterial = LoadMatPath(Settings->BlockMaterialPath);
 	SavedRailingMaterial = LoadMatPath(Settings->RailingMaterialPath);
+	SavedRoofMaterial = LoadMatPath(Settings->RoofMaterialPath);
+	SavedRoofFasciaMaterial = LoadMatPath(Settings->RoofFasciaMaterialPath);
 
 	ReferenceFloorBindings = Settings->ReferenceFloorBindings;
 }
@@ -904,6 +976,15 @@ void UWorldCreationEditorMode::SaveSettingsToConfig()
 	Settings->bFloorSnapToWallTops = SavedFloorSnapToWallTops;
 	Settings->FloorSnapThreshold = SavedFloorSnapThreshold;
 
+	Settings->StairShape = SavedStairShape;
+	Settings->StairStyle = SavedStairStyle;
+	Settings->StairSlabThickness = SavedStairSlabThickness;
+	Settings->bStairTurnRight = SavedStairTurnRight;
+	Settings->StairLandingDepth = SavedStairLandingDepth;
+	Settings->StairWellGap = SavedStairWellGap;
+	Settings->StairInnerRadius = SavedStairInnerRadius;
+	Settings->StairSweepAngle = SavedStairSweepAngle;
+	Settings->bStairClockwise = SavedStairClockwise;
 	Settings->StairWidth = SavedStairWidth;
 	Settings->StairHeight = SavedStairHeight;
 	Settings->StairStepCount = SavedStepCount;
@@ -926,6 +1007,16 @@ void UWorldCreationEditorMode::SaveSettingsToConfig()
 	Settings->bRailingMiddleRail = SavedRailingMiddleRail;
 	Settings->bRailingBottomRail = SavedRailingBottomRail;
 
+	Settings->RoofDrawMode = SavedRoofDrawMode;
+	Settings->RoofType = SavedRoofType;
+	Settings->RoofPitchAngle = SavedRoofPitchAngle;
+	Settings->RoofOrientationYaw = SavedRoofOrientationYaw;
+	Settings->RoofOverhang = SavedRoofOverhang;
+	Settings->RoofThickness = SavedRoofThickness;
+	Settings->RoofParapetHeight = SavedRoofParapetHeight;
+	Settings->RoofParapetThickness = SavedRoofParapetThickness;
+	Settings->bRoofAutoFitWalls = SavedRoofAutoFitWalls;
+
 	Settings->WallMaterialPath = FSoftObjectPath(SavedWallMaterial.Get());
 	Settings->WallOuterMaterialPath = FSoftObjectPath(SavedWallOuterMaterial.Get());
 	Settings->WallInnerMaterialPath = FSoftObjectPath(SavedWallInnerMaterial.Get());
@@ -934,6 +1025,8 @@ void UWorldCreationEditorMode::SaveSettingsToConfig()
 	Settings->RampMaterialPath = FSoftObjectPath(SavedRampMaterial.Get());
 	Settings->BlockMaterialPath = FSoftObjectPath(SavedBlockMaterial.Get());
 	Settings->RailingMaterialPath = FSoftObjectPath(SavedRailingMaterial.Get());
+	Settings->RoofMaterialPath = FSoftObjectPath(SavedRoofMaterial.Get());
+	Settings->RoofFasciaMaterialPath = FSoftObjectPath(SavedRoofFasciaMaterial.Get());
 
 	Settings->ReferenceFloorBindings = ReferenceFloorBindings;
 	Settings->SaveConfig();
@@ -956,6 +1049,8 @@ bool UWorldCreationEditorMode::GenerateAndApplyWhiteboxMaterialPalette(bool bApp
 	SavedRampMaterial = Palette.StairRamp;
 	SavedBlockMaterial = Palette.CoverBlock;
 	SavedRailingMaterial = Palette.Railing;
+	SavedRoofMaterial = Palette.WallOuter;
+	SavedRoofFasciaMaterial = Palette.Frame;
 	SaveSettingsToConfig();
 
 	if (bApplyToExistingLevel && GetWorld())
@@ -1017,6 +1112,15 @@ bool UWorldCreationEditorMode::GenerateAndApplyWhiteboxMaterialPalette(bool bApp
 				Rl->Modify();
 				P.RailingMaterial = Palette.Railing;
 				Rl->SetRailingParameters(P);
+				++Updated;
+			}
+			else if (AWorldCreationRoofActor* Rf = Cast<AWorldCreationRoofActor>(Act))
+			{
+				FRoofParameters P = Rf->GetRoofParameters();
+				Rf->Modify();
+				P.RoofMaterial = Palette.WallOuter;
+				P.FasciaMaterial = Palette.Frame;
+				Rf->SetRoofParameters(P);
 				++Updated;
 			}
 		}

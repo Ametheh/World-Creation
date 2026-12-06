@@ -12,6 +12,7 @@ public class WorldCreationEditor : ModuleRules
 			new string[]
 			{
 				"Core",
+				"EditorSubsystem",
 				"WorldCreation"
 			}
 		);
@@ -37,7 +38,9 @@ public class WorldCreationEditor : ModuleRules
 				"AssetRegistry",
 				"AssetTools",
 				"Projects",
-				"DeveloperSettings"
+				"DeveloperSettings",
+				"Json",
+				"JsonUtilities"
 			}
 		);
 	}

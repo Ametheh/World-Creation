@@ -11,6 +11,8 @@
 #include "WorldCreationFloorActor.h"
 #include "WorldCreationBlockActor.h"
 #include "WorldCreationRailingActor.h"
+#include "WorldCreationRoofActor.h"
+#include "WorldCreationMeshBaker.h"
 #include "WorldCreationSelectTool.generated.h"
 
 class UWorldCreationEditorMode;
@@ -29,7 +31,8 @@ enum class EBuildActorType : uint8
 	Ramp,
 	Floor,
 	Block,
-	Railing
+	Railing,
+	Roof
 };
 
 /**
@@ -61,6 +64,9 @@ public:
 
 	UPROPERTY()
 	bool bHasRailingSelected = false;
+
+	UPROPERTY()
+	bool bHasRoofSelected = false;
 
 	UPROPERTY()
 	bool bHasAnySelected = false;
@@ -155,10 +161,46 @@ public:
 	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "弧形分段数", EditCondition = "bHasWallSelected && bWallIsCurved", EditConditionHides, UIMin = "4", UIMax = "64"))
 	int32 WallArcSegments = 16;
 
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "墙顶轮廓", EditCondition = "bHasWallSelected", EditConditionHides))
+	EWallTopProfile WallTopProfile = EWallTopProfile::Flat;
+
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "终点高度 (cm)", EditCondition = "bHasWallSelected && WallTopProfile != EWallTopProfile::Flat", EditConditionHides, UIMin = "10", UIMax = "1200"))
+	int32 WallEndHeight = 300;
+
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "山墙顶点位置比", EditCondition = "bHasWallSelected && WallTopProfile == EWallTopProfile::GablePeak", EditConditionHides, UIMin = "0.05", UIMax = "0.95"))
+	float WallPeakOffsetRatio = 0.5f;
+
+	UPROPERTY(EditAnywhere, Category = "选中墙体", meta = (DisplayName = "山墙顶点高度 (cm)", EditCondition = "bHasWallSelected && WallTopProfile == EWallTopProfile::GablePeak", EditConditionHides, UIMin = "10", UIMax = "1500"))
+	int32 WallPeakHeight = 450;
+
 	UPROPERTY(VisibleAnywhere, Category = "选中墙体", meta = (DisplayName = "墙体长度/弧长 (cm)", EditCondition = "bHasWallSelected", EditConditionHides))
 	float WallLength = 0.0f;
 
 	// === 选中楼梯参数 ===
+	UPROPERTY(EditAnywhere, Category = "选中楼梯", meta = (DisplayName = "楼梯形态", EditCondition = "bHasStairSelected", EditConditionHides))
+	EWorldCreationStairShape StairShape = EWorldCreationStairShape::Straight;
+
+	UPROPERTY(EditAnywhere, Category = "选中楼梯", meta = (DisplayName = "底板样式", EditCondition = "bHasStairSelected", EditConditionHides))
+	EWorldCreationStairStyle StairStyle = EWorldCreationStairStyle::Solid;
+
+	UPROPERTY(EditAnywhere, Category = "选中楼梯", meta = (DisplayName = "悬挑板厚 (cm)", EditCondition = "bHasStairSelected && StairStyle == EWorldCreationStairStyle::OpenSlab", EditConditionHides, UIMin = "6", UIMax = "60"))
+	int32 StairSlabThickness = 18;
+
+	UPROPERTY(EditAnywhere, Category = "选中楼梯", meta = (DisplayName = "向右转折 (+Y)", EditCondition = "bHasStairSelected && (StairShape == EWorldCreationStairShape::LShape || StairShape == EWorldCreationStairShape::UShape)", EditConditionHides))
+	bool bStairTurnRight = true;
+
+	UPROPERTY(EditAnywhere, Category = "选中楼梯", meta = (DisplayName = "休息平台进深 (cm)", EditCondition = "bHasStairSelected && (StairShape == EWorldCreationStairShape::LShape || StairShape == EWorldCreationStairShape::UShape)", EditConditionHides, UIMin = "60", UIMax = "300"))
+	int32 StairLandingDepth = 120;
+
+	UPROPERTY(EditAnywhere, Category = "选中楼梯", meta = (DisplayName = "U型梯井间距 (cm)", EditCondition = "bHasStairSelected && StairShape == EWorldCreationStairShape::UShape", EditConditionHides, UIMin = "0", UIMax = "200"))
+	int32 StairWellGap = 30;
+
+	UPROPERTY(EditAnywhere, Category = "选中楼梯", meta = (DisplayName = "旋转外半径 (cm)", EditCondition = "bHasStairSelected && StairShape == EWorldCreationStairShape::Spiral", EditConditionHides, UIMin = "60", UIMax = "500"))
+	int32 StairOuterRadius = 150;
+
+	UPROPERTY(EditAnywhere, Category = "选中楼梯", meta = (DisplayName = "旋转总角 (°)", EditCondition = "bHasStairSelected && StairShape == EWorldCreationStairShape::Spiral", EditConditionHides, UIMin = "90", UIMax = "720"))
+	int32 StairSweepAngle = 270;
+
 	UPROPERTY(EditAnywhere, Category = "选中楼梯", meta = (DisplayName = "楼梯宽度", EditCondition = "bHasStairSelected", EditConditionHides, UIMin = "10", UIMax = "1000"))
 	int32 StairWidth = 120;
 
@@ -234,6 +276,34 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "选中护栏", meta = (DisplayName = "护栏材质", EditCondition = "bHasRailingSelected", EditConditionHides))
 	TObjectPtr<UMaterialInterface> RailingMaterial = nullptr;
+
+	// === 选中屋顶参数 ===
+	UPROPERTY(EditAnywhere, Category = "选中屋顶", meta = (DisplayName = "屋顶类型", EditCondition = "bHasRoofSelected", EditConditionHides))
+	EWorldCreationRoofType RoofType = EWorldCreationRoofType::Gable;
+
+	UPROPERTY(EditAnywhere, Category = "选中屋顶", meta = (DisplayName = "基准高度 Z (cm)", EditCondition = "bHasRoofSelected", EditConditionHides))
+	int32 RoofBaseZ = 300;
+
+	UPROPERTY(EditAnywhere, Category = "选中屋顶", meta = (DisplayName = "坡度角 (°)", EditCondition = "bHasRoofSelected && RoofType != EWorldCreationRoofType::FlatParapet", EditConditionHides, UIMin = "5", UIMax = "65"))
+	int32 RoofPitchAngle = 30;
+
+	UPROPERTY(EditAnywhere, Category = "选中屋顶", meta = (DisplayName = "朝向角 Yaw (°)", EditCondition = "bHasRoofSelected", EditConditionHides, UIMin = "-180", UIMax = "180"))
+	int32 RoofOrientationYaw = 0;
+
+	UPROPERTY(EditAnywhere, Category = "选中屋顶", meta = (DisplayName = "挑檐宽度 (cm)", EditCondition = "bHasRoofSelected", EditConditionHides, UIMin = "0", UIMax = "200"))
+	int32 RoofOverhang = 40;
+
+	UPROPERTY(EditAnywhere, Category = "选中屋顶", meta = (DisplayName = "屋面厚度 (cm)", EditCondition = "bHasRoofSelected", EditConditionHides, UIMin = "5", UIMax = "100"))
+	int32 RoofThickness = 20;
+
+	UPROPERTY(EditAnywhere, Category = "选中屋顶", meta = (DisplayName = "女儿墙高度 (cm)", EditCondition = "bHasRoofSelected && RoofType == EWorldCreationRoofType::FlatParapet", EditConditionHides, UIMin = "10", UIMax = "300"))
+	int32 RoofParapetHeight = 100;
+
+	UPROPERTY(EditAnywhere, Category = "选中屋顶", meta = (DisplayName = "屋面材质", EditCondition = "bHasRoofSelected", EditConditionHides))
+	TObjectPtr<UMaterialInterface> RoofMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, Category = "选中屋顶", meta = (DisplayName = "檐口/底板材质", EditCondition = "bHasRoofSelected", EditConditionHides))
+	TObjectPtr<UMaterialInterface> RoofFasciaMaterial = nullptr;
 
 	// === 阵列复制参数 ===
 	UPROPERTY(EditAnywhere, Category = "阵列复制", meta = (DisplayName = "副本数量", EditCondition = "bHasAnySelected", EditConditionHides, UIMin = "1", UIMax = "50"))
@@ -316,19 +386,24 @@ public:
 		bool bGenerateFrame = false,
 		EWallOpeningFillType FillType = EWallOpeningFillType::None);
 	bool DeleteSelectedOpening();
-	bool BakeSelectedToStaticMesh(bool bReplaceOriginal);
-	bool BakeAllToStaticMesh(bool bReplaceOriginal);
+	bool BakeSelectedToStaticMesh(bool bReplaceOriginal, EWorldCreationBakeGrouping Grouping = EWorldCreationBakeGrouping::SingleMerged, bool bEnableNanite = false);
+	bool BakeAllToStaticMesh(bool bReplaceOriginal, EWorldCreationBakeGrouping Grouping = EWorldCreationBakeGrouping::SingleMerged, bool bEnableNanite = false);
 
-	// === Phase 3 & 4 建筑联动操作 ===
+	// === Phase 3 & 4 & v1.3 建筑联动与 Prefab / 体检操作 ===
 	void GenerateSlabsFromWalls(bool bIsCeiling);
 	bool CutStairwellHoleForSelected();
 	bool ClearHolesOnSelectedFloor();
 	bool GenerateRailingsForSelectedStairOrRamp();
 	bool GenerateRailingsForSelectedFloor(bool bOnlyHoles);
+	bool FitWallsToSelectedRoof();
+	bool SaveSelectedAsPrefabJson();
+	bool ImportPrefabFromJson();
+	void RunLevelValidation();
 
 	bool HasSelection() const { return SelectedActors.Num() > 0; }
 	int32 GetSelectionCount() const { return SelectedActors.Num(); }
 	bool HasSelectedWall() const { return Properties && Properties->bHasWallSelected; }
+	bool HasSelectedRoof() const { return Properties && Properties->bHasRoofSelected; }
 	bool IsDoorModeEnabled() const;
 	bool HasSelectedOpening() const;
 	bool HasSelectedFloorVertex() const;
@@ -397,6 +472,9 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<AWorldCreationRailingActor> SelectedRailing = nullptr;
+
+	UPROPERTY()
+	TObjectPtr<AWorldCreationRoofActor> SelectedRoof = nullptr;
 
 	UPROPERTY()
 	TObjectPtr<AActor> SelectedActor = nullptr;

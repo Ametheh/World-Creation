@@ -9,6 +9,17 @@
 class UProceduralMeshComponent;
 
 /**
+ * 墙体顶部轮廓类型（平顶 / 单坡斜顶 / 双坡山墙，供屋顶无缝贴合使用）
+ */
+UENUM(BlueprintType)
+enum class EWallTopProfile : uint8
+{
+	Flat      UMETA(DisplayName = "平顶"),
+	Sloped    UMETA(DisplayName = "单坡斜顶"),
+	GablePeak UMETA(DisplayName = "双坡山墙")
+};
+
+/**
  * 墙体参数结构体
  */
 USTRUCT(BlueprintType)
@@ -18,6 +29,22 @@ struct FWallParameters
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "墙体高度", ClampMin = "1.0"))
 	float Height = 300.0f;
+
+	/** 顶部轮廓（平顶 / 单坡斜顶 / 双坡山墙） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体顶部", meta = (DisplayName = "墙顶轮廓"))
+	EWallTopProfile TopProfile = EWallTopProfile::Flat;
+
+	/** 终点侧墙体高度 (cm，仅单坡斜顶与双坡山墙生效，起点侧使用墙体高度 Height) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体顶部", meta = (DisplayName = "终点高度 (cm)", ClampMin = "1.0", EditCondition = "TopProfile != EWallTopProfile::Flat"))
+	float EndHeight = 300.0f;
+
+	/** 山墙顶点沿墙长度比例（0.05 ~ 0.95，仅双坡山墙生效） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体顶部", meta = (DisplayName = "山墙顶点位置比", ClampMin = "0.05", ClampMax = "0.95", EditCondition = "TopProfile == EWallTopProfile::GablePeak"))
+	float PeakOffsetRatio = 0.5f;
+
+	/** 山墙顶点高度 (cm，仅双坡山墙生效) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体顶部", meta = (DisplayName = "山墙顶点高度 (cm)", ClampMin = "1.0", EditCondition = "TopProfile == EWallTopProfile::GablePeak"))
+	float PeakHeight = 450.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "墙体", meta = (DisplayName = "墙体厚度", ClampMin = "1.0"))
 	float Thickness = 20.0f;
@@ -217,7 +244,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Wall")
 	bool IsCurvedWall() const { return WallParams.bIsCurved && FMath::Abs(WallParams.CurveArcOffset) > 1.0f; }
 
-	/** 翻转墙体朝向（互换内外墙面 +Y/-Y 侧，同时保持弧形与门洞世界位置不变） */
+	/** 查询沿墙长度比例 Ratio (0=起点, 1=终点) 处的墙顶高度 (cm，相对于墙底) */
+	UFUNCTION(BlueprintCallable, Category = "Wall")
+	float GetTopHeightAtRatio(float Ratio) const;
+
+	/** 翻转墙体朝向（互换内外墙面 +Y/-Y 侧，同时保持弧形、山墙与门洞世界位置不变） */
 	UFUNCTION(BlueprintCallable, Category = "Wall")
 	void FlipWallFacing();
 

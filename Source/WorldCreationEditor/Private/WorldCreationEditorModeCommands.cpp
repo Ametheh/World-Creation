@@ -68,6 +68,13 @@ void FWorldCreationEditorModeCommands::RegisterCommands()
 		FInputChord());
 	ToolCommands.Add(RailingTool);
 
+	UI_COMMAND(RoofTool,
+		"屋顶",
+		"绘制单坡、双坡人字、四坡或平顶女儿墙屋顶，并支持闭合墙体一键生屋顶与山墙贴合",
+		EUserInterfaceActionType::ToggleButton,
+		FInputChord());
+	ToolCommands.Add(RoofTool);
+
 	UI_COMMAND(ReferenceTool,
 		"参考图",
 		"显示参考平面图叠加层以便描图",

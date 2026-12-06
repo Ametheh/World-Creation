@@ -17,6 +17,33 @@ class WORLDCREATIONEDITOR_API UWorldCreationStairToolProperties : public UIntera
 public:
 	UWorldCreationStairToolProperties();
 
+	UPROPERTY(EditAnywhere, Category = "形态与样式", meta = (DisplayName = "楼梯形态"))
+	EWorldCreationStairShape StairShape = EWorldCreationStairShape::Straight;
+
+	UPROPERTY(EditAnywhere, Category = "形态与样式", meta = (DisplayName = "底板样式"))
+	EWorldCreationStairStyle StairStyle = EWorldCreationStairStyle::Solid;
+
+	UPROPERTY(EditAnywhere, Category = "形态与样式", meta = (DisplayName = "悬挑板厚 (cm)", UIMin = "6", UIMax = "60", EditCondition = "StairStyle == EWorldCreationStairStyle::OpenSlab"))
+	int32 SlabThickness = 18;
+
+	UPROPERTY(EditAnywhere, Category = "转角/旋转参数", meta = (DisplayName = "向右转折 (+Y)", EditCondition = "StairShape == EWorldCreationStairShape::LShape || StairShape == EWorldCreationStairShape::UShape"))
+	bool bTurnRight = true;
+
+	UPROPERTY(EditAnywhere, Category = "转角/旋转参数", meta = (DisplayName = "休息平台进深 (cm)", UIMin = "60", UIMax = "300", EditCondition = "StairShape == EWorldCreationStairShape::LShape || StairShape == EWorldCreationStairShape::UShape"))
+	int32 LandingDepth = 120;
+
+	UPROPERTY(EditAnywhere, Category = "转角/旋转参数", meta = (DisplayName = "U型梯井间距 (cm)", UIMin = "0", UIMax = "200", EditCondition = "StairShape == EWorldCreationStairShape::UShape"))
+	int32 WellGap = 30;
+
+	UPROPERTY(EditAnywhere, Category = "转角/旋转参数", meta = (DisplayName = "旋转中柱半径 (cm)", UIMin = "8", UIMax = "120", EditCondition = "StairShape == EWorldCreationStairShape::Spiral"))
+	int32 InnerRadius = 25;
+
+	UPROPERTY(EditAnywhere, Category = "转角/旋转参数", meta = (DisplayName = "旋转总角度 (°)", UIMin = "90", UIMax = "720", EditCondition = "StairShape == EWorldCreationStairShape::Spiral"))
+	int32 TotalSweepAngle = 270;
+
+	UPROPERTY(EditAnywhere, Category = "转角/旋转参数", meta = (DisplayName = "顺时针盘旋", EditCondition = "StairShape == EWorldCreationStairShape::Spiral"))
+	bool bClockwise = true;
+
 	UPROPERTY(EditAnywhere, Category = "楼梯", meta = (DisplayName = "楼梯宽度", UIMin = "10", UIMax = "1000"))
 	int32 StairWidth = 120;
 
@@ -90,6 +117,10 @@ public:
 
 	void CancelDrawing();
 	void FitToActiveStoryHeight();
+	void SetStairShape(EWorldCreationStairShape NewShape);
+	EWorldCreationStairShape GetStairShape() const;
+	void ToggleOpenSlabStyle();
+	bool IsOpenSlabStyle() const;
 
 protected:
 	FInputRayHit FindRayHit(const FRay& WorldRay, FVector& HitPos);

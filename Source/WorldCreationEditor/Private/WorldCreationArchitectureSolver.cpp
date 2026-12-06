@@ -5,6 +5,7 @@
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
 #include "WorldCreationRailingActor.h"
+#include "WorldCreationRoofActor.h"
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -826,15 +827,29 @@ AWorldCreationFloorActor* FWorldCreationArchitectureSolver::CutStairwellHoleForA
 	}
 
 	const float HoleZ = BestFloor->GetFloorParameters().Height;
-	const FVector S = StartPt - Dir2D * MarginCm;
-	const FVector E = EndPt + Dir2D * MarginCm;
+	TArray<FVector> HoleVerts;
 
-	TArray<FVector> HoleVerts = {
-		FVector(S.X - Right2D.X * HalfW, S.Y - Right2D.Y * HalfW, HoleZ),
-		FVector(E.X - Right2D.X * HalfW, E.Y - Right2D.Y * HalfW, HoleZ),
-		FVector(E.X + Right2D.X * HalfW, E.Y + Right2D.Y * HalfW, HoleZ),
-		FVector(S.X + Right2D.X * HalfW, S.Y + Right2D.Y * HalfW, HoleZ)
-	};
+	if (const AWorldCreationStairActor* Stair = Cast<AWorldCreationStairActor>(StairOrRampActor))
+	{
+		// 使用楼梯精确形态投影多边形（直跑矩形 / L型6边形 / U型全包围 / 旋转楼梯外接圆多边形）
+		Stair->GetWorldFootprintPolygon(HoleVerts, MarginCm);
+		for (FVector& V : HoleVerts)
+		{
+			V.Z = HoleZ;
+		}
+	}
+
+	if (HoleVerts.Num() < 3)
+	{
+		const FVector S = StartPt - Dir2D * MarginCm;
+		const FVector E = EndPt + Dir2D * MarginCm;
+		HoleVerts = {
+			FVector(S.X - Right2D.X * HalfW, S.Y - Right2D.Y * HalfW, HoleZ),
+			FVector(E.X - Right2D.X * HalfW, E.Y - Right2D.Y * HalfW, HoleZ),
+			FVector(E.X + Right2D.X * HalfW, E.Y + Right2D.Y * HalfW, HoleZ),
+			FVector(S.X + Right2D.X * HalfW, S.Y + Right2D.Y * HalfW, HoleZ)
+		};
+	}
 
 	FScopedTransaction Transaction(LOCTEXT("CutStairwellHoleTx", "按楼梯自动开楼板楼梯井洞口"));
 	BestFloor->Modify();
@@ -842,7 +857,7 @@ AWorldCreationFloorActor* FWorldCreationArchitectureSolver::CutStairwellHoleForA
 
 	if (OutStatusMsg)
 	{
-		*OutStatusMsg = FString::Printf(TEXT("已在上层楼板 %s 中挖出楼梯井洞口"), *BestFloor->GetActorLabel());
+		*OutStatusMsg = FString::Printf(TEXT("已在上层楼板 %s 中挖出楼梯井洞口（%d 边形）"), *BestFloor->GetActorLabel(), HoleVerts.Num());
 	}
 	return BestFloor;
 }
@@ -898,6 +913,55 @@ TArray<AWorldCreationRailingActor*> FWorldCreationArchitectureSolver::GenerateRa
 		return Result;
 	}
 
+	// 若为楼梯，直接按其形态（直跑 / L型 / U型 / 旋转）获取完整多段 3D 护栏路径
+	if (const AWorldCreationStairActor* Stair = Cast<AWorldCreationStairActor>(StairOrRampActor))
+	{
+		TArray<TPair<FVector, FVector>> Segments;
+		Stair->GetWorldRailingSegments(Segments);
+		if (Segments.Num() == 0)
+		{
+			if (OutStatusMsg) *OutStatusMsg = TEXT("楼梯尺寸过短，无法生成护栏");
+			return Result;
+		}
+
+		FScopedTransaction Transaction(LOCTEXT("GenStairMultiRailingsTx", "沿楼梯形态生成连续护栏"));
+		const int32 StairFloor = Stair->GetFloorLevel();
+
+		for (int32 i = 0; i < Segments.Num(); ++i)
+		{
+			const FVector& A = Segments[i].Key;
+			const FVector& B = Segments[i].Value;
+			const float BaseZ = FMath::Min(A.Z, B.Z);
+
+			FRailingParameters RP;
+			RP.StartPoint = FVector(A.X, A.Y, BaseZ);
+			RP.EndPoint = FVector(B.X, B.Y, BaseZ);
+			RP.StartZOffset = A.Z - BaseZ;
+			RP.EndZOffset = B.Z - BaseZ;
+			RP.RailingHeight = FMath::Max(20.0f, RailingHeight);
+			RP.RailingMaterial = RailingMaterial;
+			RP.FloorLevel = StairFloor;
+
+			FActorSpawnParameters SpawnParams;
+			SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			SpawnParams.ObjectFlags = RF_Transactional;
+			if (AWorldCreationRailingActor* Railing = World->SpawnActor<AWorldCreationRailingActor>(
+				AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams))
+			{
+				Railing->Modify();
+				Railing->SetRailingParameters(RP);
+				Railing->SetActorLabel(FString::Printf(TEXT("Railing_%s_%d"), *StairOrRampActor->GetActorLabel(), i + 1));
+				Result.Add(Railing);
+			}
+		}
+
+		if (OutStatusMsg)
+		{
+			*OutStatusMsg = FString::Printf(TEXT("已沿 %s 生成 %d 段连续护栏"), *StairOrRampActor->GetActorLabel(), Result.Num());
+		}
+		return Result;
+	}
+
 	const FVector Dir2D = (EndPt - StartPt).GetSafeNormal2D();
 	if (Dir2D.IsNearlyZero())
 	{
@@ -927,6 +991,7 @@ TArray<AWorldCreationRailingActor*> FWorldCreationArchitectureSolver::GenerateRa
 
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		SpawnParams.ObjectFlags = RF_Transactional;
 		if (AWorldCreationRailingActor* Railing = World->SpawnActor<AWorldCreationRailingActor>(
 			AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams))
 		{
@@ -1087,6 +1152,250 @@ TArray<AWorldCreationRailingActor*> FWorldCreationArchitectureSolver::GenerateRa
 		}
 	}
 	return Result;
+}
+
+// ============================================================================
+// 5. 闭合墙体一键生屋顶 & 墙体山墙无缝贴合屋顶
+// ============================================================================
+
+TArray<AWorldCreationRoofActor*> FWorldCreationArchitectureSolver::GenerateRoofsFromClosedWalls(
+	UWorld* World,
+	int32 FloorLevel,
+	float WorkPlaneZ,
+	const FRoofParameters& TemplateParams,
+	bool bAutoFitWalls,
+	const TArray<AWorldCreationWallActor*>* OptionalWalls,
+	FString* OutStatusMsg)
+{
+	TArray<AWorldCreationRoofActor*> Spawned;
+	if (!World)
+	{
+		if (OutStatusMsg) *OutStatusMsg = TEXT("世界无效");
+		return Spawned;
+	}
+
+	TArray<AWorldCreationWallActor*> CandidateWalls;
+	if (OptionalWalls && OptionalWalls->Num() > 0)
+	{
+		CandidateWalls = *OptionalWalls;
+	}
+	else
+	{
+		for (TActorIterator<AWorldCreationWallActor> It(World); It; ++It)
+		{
+			AWorldCreationWallActor* W = *It;
+			if (!W || !IsValid(W) || W->HasAnyFlags(RF_Transient) || W->IsTemporarilyHiddenInEditor()) continue;
+			if (W->GetFloorLevel() == FloorLevel)
+			{
+				CandidateWalls.Add(W);
+			}
+		}
+	}
+
+	const TArray<FWorldCreationRoomLoop> Rooms = DetectClosedWallLoops(CandidateWalls);
+	if (Rooms.Num() == 0)
+	{
+		if (OutStatusMsg) *OutStatusMsg = TEXT("当前楼层未检测到闭合墙体房间，无法自动生成屋顶");
+		return Spawned;
+	}
+
+	FScopedTransaction Transaction(LOCTEXT("GenRoofsFromWallsTx", "从闭合墙体一键生成屋顶"));
+
+	int32 TotalFittedWalls = 0;
+	for (int32 i = 0; i < Rooms.Num(); ++i)
+	{
+		const FWorldCreationRoomLoop& Room = Rooms[i];
+		const float RoofBaseZ = Room.BaseZ + Room.AverageWallHeight;
+
+		FVector Centroid = FVector::ZeroVector;
+		for (const FVector& V : Room.Vertices) Centroid += V;
+		Centroid /= static_cast<float>(Room.Vertices.Num());
+		Centroid.Z = RoofBaseZ;
+
+		// 自动按最长边确定默认屋脊方向（当用户未指定朝向时）
+		float BestEdgeLenSq = 0.0f;
+		float AutoYaw = TemplateParams.OrientationYaw;
+		if (FMath::IsNearlyZero(TemplateParams.OrientationYaw, 0.5f))
+		{
+			const int32 N = Room.Vertices.Num();
+			for (int32 e = 0; e < N; ++e)
+			{
+				const FVector Edge = Room.Vertices[(e + 1) % N] - Room.Vertices[e];
+				const float LenSq = Edge.SizeSquared2D();
+				if (LenSq > BestEdgeLenSq)
+				{
+					BestEdgeLenSq = LenSq;
+					AutoYaw = FMath::RadiansToDegrees(FMath::Atan2(Edge.Y, Edge.X));
+				}
+			}
+		}
+
+		TArray<FVector> Verts = Room.Vertices;
+		for (FVector& V : Verts) V.Z = RoofBaseZ;
+
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		SpawnParams.ObjectFlags = RF_Transactional;
+		if (AWorldCreationRoofActor* Roof = World->SpawnActor<AWorldCreationRoofActor>(
+			AWorldCreationRoofActor::StaticClass(), FTransform(Centroid), SpawnParams))
+		{
+			Roof->Modify();
+			FRoofParameters RP = TemplateParams;
+			RP.BaseZ = RoofBaseZ;
+			RP.OrientationYaw = AutoYaw;
+			RP.FloorLevel = FloorLevel;
+			Roof->SetRoofParameters(RP);
+			Roof->SetBaseVertices(Verts);
+			Roof->SetActorLabel(FString::Printf(TEXT("Roof_Auto_%d"), i + 1));
+			Spawned.Add(Roof);
+
+			if (bAutoFitWalls)
+			{
+				TotalFittedWalls += FitWallsToRoof(World, Roof, false, nullptr);
+			}
+		}
+	}
+
+	if (OutStatusMsg)
+	{
+		*OutStatusMsg = bAutoFitWalls
+			? FString::Printf(TEXT("已按闭合墙体生成 %d 个屋顶，并自动贴合 %d 面山墙/斜顶墙"), Spawned.Num(), TotalFittedWalls)
+			: FString::Printf(TEXT("已按闭合墙体生成 %d 个屋顶"), Spawned.Num());
+	}
+	return Spawned;
+}
+
+int32 FWorldCreationArchitectureSolver::FitWallsToRoof(
+	UWorld* World,
+	AWorldCreationRoofActor* RoofActor,
+	bool bWrapTransaction,
+	FString* OutStatusMsg)
+{
+	if (!World || !RoofActor || !IsValid(RoofActor))
+	{
+		if (OutStatusMsg) *OutStatusMsg = TEXT("请先选中或生成一个有效的屋顶");
+		return 0;
+	}
+
+	const FRoofParameters& RP = RoofActor->GetRoofParameters();
+	if (RP.RoofType == EWorldCreationRoofType::FlatParapet)
+	{
+		if (OutStatusMsg) *OutStatusMsg = TEXT("平顶女儿墙无需山墙斜顶贴合");
+		return 0;
+	}
+
+	TUniquePtr<FScopedTransaction> LocalTx;
+	if (bWrapTransaction)
+	{
+		LocalTx = MakeUnique<FScopedTransaction>(LOCTEXT("FitWallsToRoofTx", "贴合下方墙体至屋顶坡面"));
+	}
+
+	FVector RidgeA = FVector::ZeroVector;
+	FVector RidgeB = FVector::ZeroVector;
+	const bool bHasRidge = RoofActor->GetRidgeSegmentWorld(RidgeA, RidgeB);
+
+	int32 FittedCount = 0;
+	for (TActorIterator<AWorldCreationWallActor> It(World); It; ++It)
+	{
+		AWorldCreationWallActor* Wall = *It;
+		if (!Wall || !IsValid(Wall) || Wall->HasAnyFlags(RF_Transient) || Wall->IsTemporarilyHiddenInEditor()) continue;
+		if (Wall->IsCurvedWall()) continue;
+
+		FWallParameters WP = Wall->GetWallParameters();
+		const float WallBaseZ = (WP.StartPoint.Z + WP.EndPoint.Z) * 0.5f;
+		// 仅处理底部位于屋顶下方合理层高范围内的墙体
+		if (WallBaseZ >= RP.BaseZ - 10.0f || WallBaseZ < RP.BaseZ - 1000.0f)
+		{
+			continue;
+		}
+
+		const FVector2D S2(WP.StartPoint.X, WP.StartPoint.Y);
+		const FVector2D E2(WP.EndPoint.X, WP.EndPoint.Y);
+		const FVector2D M2 = (S2 + E2) * 0.5f;
+
+		float ZStart = 0.0f, ZEnd = 0.0f, ZMid = 0.0f;
+		if (!RoofActor->SampleUndersideHeightAtWorldXY(S2, ZStart, 35.0f) ||
+			!RoofActor->SampleUndersideHeightAtWorldXY(E2, ZEnd, 35.0f) ||
+			!RoofActor->SampleUndersideHeightAtWorldXY(M2, ZMid, 35.0f))
+		{
+			continue;
+		}
+
+		const float HStart = FMath::Max(ZStart - WallBaseZ, 10.0f);
+		const float HEnd = FMath::Max(ZEnd - WallBaseZ, 10.0f);
+
+		bool bUsePeak = false;
+		float PeakRatio = 0.5f;
+		float PeakH = FMath::Max(HStart, HEnd);
+
+		// 检测墙段是否与屋脊线相交（形成山墙尖顶）
+		if (bHasRidge)
+		{
+			float OutT = 0.0f, OutU = 0.0f;
+			FVector2D InterPt;
+			if (ArchSolverUtil::SegmentIntersect2D(
+				S2, E2,
+				FVector2D(RidgeA.X, RidgeA.Y), FVector2D(RidgeB.X, RidgeB.Y),
+				OutT, OutU, InterPt))
+			{
+				if (OutT >= 0.05f && OutT <= 0.95f)
+				{
+					float ZPeak = 0.0f;
+					if (RoofActor->SampleUndersideHeightAtWorldXY(InterPt, ZPeak, 35.0f))
+					{
+						const float CandPeakH = FMath::Max(ZPeak - WallBaseZ, 10.0f);
+						const float LinearAtT = FMath::Lerp(HStart, HEnd, OutT);
+						if (CandPeakH > LinearAtT + 2.0f)
+						{
+							bUsePeak = true;
+							PeakRatio = OutT;
+							PeakH = CandPeakH;
+						}
+					}
+				}
+			}
+		}
+
+		// 若未直接与屋脊线段相交（例如四坡端墙折点），采样中点兜底检查是否为尖顶
+		if (!bUsePeak)
+		{
+			const float HMid = FMath::Max(ZMid - WallBaseZ, 10.0f);
+			const float LinearMid = 0.5f * (HStart + HEnd);
+			if (HMid > LinearMid + 3.0f)
+			{
+				bUsePeak = true;
+				PeakRatio = 0.5f;
+				PeakH = HMid;
+			}
+		}
+
+		Wall->Modify();
+		WP.Height = HStart;
+		WP.EndHeight = HEnd;
+		if (bUsePeak)
+		{
+			WP.TopProfile = EWallTopProfile::GablePeak;
+			WP.PeakOffsetRatio = FMath::Clamp(PeakRatio, 0.05f, 0.95f);
+			WP.PeakHeight = PeakH;
+		}
+		else if (FMath::Abs(HStart - HEnd) > 2.0f)
+		{
+			WP.TopProfile = EWallTopProfile::Sloped;
+		}
+		else
+		{
+			WP.TopProfile = EWallTopProfile::Flat;
+		}
+
+		Wall->SetWallParameters(WP);
+		++FittedCount;
+	}
+
+	if (OutStatusMsg)
+	{
+		*OutStatusMsg = FString::Printf(TEXT("已将屋顶 %s 下方的 %d 面墙体贴合至屋顶坡面"), *RoofActor->GetActorLabel(), FittedCount);
+	}
+	return FittedCount;
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -1,12 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "WorldCreationMeshBaker.h"
+#include "WorldCreationEditorMode.h"
 #include "WorldCreationWallActor.h"
 #include "WorldCreationFloorActor.h"
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
 #include "WorldCreationBlockActor.h"
 #include "WorldCreationRailingActor.h"
+#include "WorldCreationRoofActor.h"
 
 #include "ProceduralMeshComponent.h"
 #include "MeshDescription.h"
@@ -59,7 +61,24 @@ UProceduralMeshComponent* FWorldCreationMeshBaker::GetBuildActorProceduralMesh(c
 	{
 		return Railing->GetProceduralMeshComponent();
 	}
+	if (const AWorldCreationRoofActor* Roof = Cast<AWorldCreationRoofActor>(Actor))
+	{
+		return Roof->GetProceduralMeshComponent();
+	}
 	return nullptr;
+}
+
+FString FWorldCreationMeshBaker::GetActorTypeTag(const AActor* Actor)
+{
+	if (!Actor) return TEXT("Misc");
+	if (Actor->IsA<AWorldCreationWallActor>()) return TEXT("Walls");
+	if (Actor->IsA<AWorldCreationFloorActor>()) return TEXT("Floors");
+	if (Actor->IsA<AWorldCreationStairActor>()) return TEXT("Stairs");
+	if (Actor->IsA<AWorldCreationRampActor>()) return TEXT("Ramps");
+	if (Actor->IsA<AWorldCreationBlockActor>()) return TEXT("Blocks");
+	if (Actor->IsA<AWorldCreationRailingActor>()) return TEXT("Railings");
+	if (Actor->IsA<AWorldCreationRoofActor>()) return TEXT("Roofs");
+	return TEXT("Misc");
 }
 
 TArray<AActor*> FWorldCreationMeshBaker::GatherAllWorldCreationActors(UWorld* World)
@@ -348,20 +367,34 @@ UStaticMesh* FWorldCreationMeshBaker::BakeActorsToStaticMesh(
 		StaticMesh->GetStaticMaterials().Add(FStaticMaterial(OrderedMaterials[SlotIdx], SlotName, SlotName));
 	}
 
-	// 写入简单碰撞体
-	if (MergedConvexElems.Num() > 0)
+	// 写入碰撞配置
+	StaticMesh->CreateBodySetup();
+	if (UBodySetup* NewBodySetup = StaticMesh->GetBodySetup())
 	{
-		StaticMesh->CreateBodySetup();
-		if (UBodySetup* NewBodySetup = StaticMesh->GetBodySetup())
+		NewBodySetup->BodySetupGuid = FGuid::NewGuid();
+		NewBodySetup->bGenerateMirroredCollision = false;
+		NewBodySetup->bDoubleSidedGeometry = false;
+
+		if (Options.CollisionMode == EWorldCreationBakeCollisionMode::SimpleConvex)
 		{
-			NewBodySetup->BodySetupGuid = FGuid::NewGuid();
 			NewBodySetup->AggGeom.ConvexElems = MoveTemp(MergedConvexElems);
-			NewBodySetup->bGenerateMirroredCollision = false;
-			NewBodySetup->bDoubleSidedGeometry = false;
 			NewBodySetup->CollisionTraceFlag = CTF_UseDefault;
-			NewBodySetup->CreatePhysicsMeshes();
 		}
+		else if (Options.CollisionMode == EWorldCreationBakeCollisionMode::ComplexAsSimple)
+		{
+			NewBodySetup->AggGeom.EmptyElements();
+			NewBodySetup->CollisionTraceFlag = CTF_UseComplexAsSimple;
+		}
+		else
+		{
+			NewBodySetup->AggGeom.EmptyElements();
+			NewBodySetup->CollisionTraceFlag = CTF_UseDefault;
+		}
+		NewBodySetup->CreatePhysicsMeshes();
 	}
+
+	// 可选启用 Nanite
+	StaticMesh->NaniteSettings.bEnabled = Options.bEnableNanite;
 
 	StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 	StaticMesh->Build(false);
@@ -383,6 +416,10 @@ UStaticMesh* FWorldCreationMeshBaker::BakeActorsToStaticMesh(
 		{
 			BakedActor->Modify();
 			BakedActor->GetStaticMeshComponent()->SetStaticMesh(StaticMesh);
+			if (Options.CollisionMode == EWorldCreationBakeCollisionMode::NoCollision)
+			{
+				BakedActor->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			}
 			BakedActor->SetActorLabel(MeshName.ToString());
 		}
 
@@ -398,6 +435,138 @@ UStaticMesh* FWorldCreationMeshBaker::BakeActorsToStaticMesh(
 	}
 
 	return StaticMesh;
+}
+
+TArray<UStaticMesh*> FWorldCreationMeshBaker::BakeActorsGrouped(
+	UWorld* World,
+	const TArray<AActor*>& Actors,
+	const FWorldCreationBakeOptions& Options,
+	FString* OutStatusMessage)
+{
+	TArray<UStaticMesh*> Results;
+	if (!World)
+	{
+		if (OutStatusMessage) *OutStatusMessage = TEXT("目标世界无效");
+		return Results;
+	}
+
+	if (Options.Grouping == EWorldCreationBakeGrouping::SingleMerged)
+	{
+		FString Err;
+		if (UStaticMesh* Mesh = BakeActorsToStaticMesh(World, Actors, Options, &Err))
+		{
+			Results.Add(Mesh);
+			if (OutStatusMessage) *OutStatusMessage = FString::Printf(TEXT("已烘焙单个 StaticMesh：%s"), *Mesh->GetName());
+		}
+		else if (OutStatusMessage)
+		{
+			*OutStatusMessage = Err;
+		}
+		return Results;
+	}
+
+	// 过滤有效构件并按键分组
+	TMap<FString, TArray<AActor*>> Groups;
+	for (AActor* Actor : Actors)
+	{
+		UProceduralMeshComponent* PM = GetBuildActorProceduralMesh(Actor);
+		if (!PM || PM->GetNumSections() == 0) continue;
+
+		bool bIsBuild = false;
+		const int32 FloorLvl = UWorldCreationEditorMode::GetActorFloorLevel(Actor, bIsBuild);
+		const FString FloorTag = UWorldCreationEditorMode::GetFloorDisplayName(FloorLvl);
+		const FString TypeTag = GetActorTypeTag(Actor);
+
+		FString GroupKey;
+		switch (Options.Grouping)
+		{
+		case EWorldCreationBakeGrouping::ByFloor:
+			GroupKey = FloorTag;
+			break;
+		case EWorldCreationBakeGrouping::ByActorType:
+			GroupKey = TypeTag;
+			break;
+		case EWorldCreationBakeGrouping::ByFloorAndType:
+		default:
+			GroupKey = FString::Printf(TEXT("%s_%s"), *FloorTag, *TypeTag);
+			break;
+		}
+		Groups.FindOrAdd(GroupKey).Add(Actor);
+	}
+
+	if (Groups.Num() == 0)
+	{
+		if (OutStatusMessage) *OutStatusMessage = TEXT("没有可分组烘焙的有效白盒构件");
+		return Results;
+	}
+
+	// 确定基础资产前缀路径（仅弹窗一次）
+	FString BasePackagePath;
+	if (Options.bPromptForAssetPath)
+	{
+		FString DefaultPath;
+		const FString DefaultDirectory = FEditorDirectories::Get().GetLastDirectory(ELastDirectory::NEW_ASSET);
+		FPackageName::TryConvertFilenameToLongPackageName(DefaultDirectory, DefaultPath);
+		if (DefaultPath.IsEmpty())
+		{
+			DefaultPath = TEXT("/Game/WhiteboxMeshes");
+		}
+		const FString Suggested = DefaultPath / (Options.DefaultAssetName.IsEmpty() ? TEXT("SM_Whitebox") : Options.DefaultAssetName);
+
+		TSharedPtr<SDlgPickAssetPath> PickAssetPathWidget =
+			SNew(SDlgPickAssetPath)
+			.Title(LOCTEXT("BakeGroupedPickPath", "选择分组烘焙资产路径与名称前缀"))
+			.DefaultAssetPath(FText::FromString(Suggested));
+
+		if (PickAssetPathWidget->ShowModal() != EAppReturnType::Ok)
+		{
+			if (OutStatusMessage) *OutStatusMessage = TEXT("已取消分组烘焙");
+			return Results;
+		}
+		BasePackagePath = PickAssetPathWidget->GetFullAssetPath().ToString();
+	}
+	else
+	{
+		BasePackagePath = Options.ExplicitPackagePath.IsEmpty()
+			? (TEXT("/Game/WhiteboxMeshes/") + (Options.DefaultAssetName.IsEmpty() ? TEXT("SM_Whitebox") : Options.DefaultAssetName))
+			: Options.ExplicitPackagePath;
+	}
+
+	TUniquePtr<FScopedTransaction> ReplaceTx;
+	if (Options.bReplaceOriginalActors)
+	{
+		ReplaceTx = MakeUnique<FScopedTransaction>(LOCTEXT("BakeGroupedReplaceTx", "分组烘焙并替换白盒为 StaticMesh"));
+	}
+
+	FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools");
+	TArray<FString> SortedKeys;
+	Groups.GetKeys(SortedKeys);
+	SortedKeys.Sort();
+
+	for (const FString& Key : SortedKeys)
+	{
+		FString CandidatePkg = FString::Printf(TEXT("%s_%s"), *BasePackagePath, *Key);
+		FString UniqueAssetName;
+		AssetToolsModule.Get().CreateUniqueAssetName(CandidatePkg, TEXT(""), CandidatePkg, UniqueAssetName);
+
+		FWorldCreationBakeOptions SubOpt = Options;
+		SubOpt.Grouping = EWorldCreationBakeGrouping::SingleMerged;
+		SubOpt.bPromptForAssetPath = false;
+		SubOpt.ExplicitPackagePath = CandidatePkg;
+
+		FString SubErr;
+		if (UStaticMesh* Mesh = BakeActorsToStaticMesh(World, Groups[Key], SubOpt, &SubErr))
+		{
+			Results.Add(Mesh);
+		}
+	}
+
+	if (OutStatusMessage)
+	{
+		*OutStatusMessage = FString::Printf(TEXT("分组烘焙完成：共生成 %d 个 StaticMesh 资产%s"),
+			Results.Num(), Options.bEnableNanite ? TEXT("（已启用 Nanite）") : TEXT(""));
+	}
+	return Results;
 }
 
 #undef LOCTEXT_NAMESPACE
