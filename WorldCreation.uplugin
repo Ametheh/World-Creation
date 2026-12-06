@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 2,
-	"VersionName": "1.1.0",
+	"Version": 3,
+	"VersionName": "1.2.0",
 	"FriendlyName": "World Creation",
 	"Description": "Architectural modeling tools for Unreal Engine. Draw walls, floors, stairs and ramps with click-and-drag interactions. Features anchor snapping, corner mitering, and procedural mesh generation.",
 	"Category": "Editor",

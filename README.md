@@ -11,14 +11,14 @@
 ## 核心特性
 
 ### 1. 8 大一体化建模工具（含完整 SVG 工具栏图标）
-- **选择与编辑（Select）**：支持单选与 `Shift` 多选批量改参、共享锚点联动拖拽、Transform Gizmo 变换、楼板独立顶点拖拽/边中点加点/删除顶点，以及交互式**门窗/拱门开洞**与一键烘焙。
-- **墙体绘制（Wall）**：连续绘制墙体，支持终点自动闭合、L 型自动墙角斜切（Auto Miter）、**T 字 / 十字路口墙段中点吸附与自动打断**（自动迁移原有门洞并防止多墙斜切畸变）、角度/长度吸附。
+- **选择与编辑（Select）**：支持单选、`Shift` 多选与**视口 2D 框选**（`Shift` 加选 / `Alt` 减选）、按类型快选本层构件、`Ctrl+D` 复制与线性阵列、墙体内外朝向翻转、共享锚点联动拖拽、Transform Gizmo 变换、楼板独立顶点拖拽/边中点加点/删除顶点，以及交互式**门窗/拱门开洞与门扇/玻璃占位**与一键烘焙。
+- **墙体绘制（Wall）**：支持**连续折线 / 矩形房间拉框（可选自动配地板）/ 三点参数化弧形墙**三种绘制模式，支持**内外双面独立材质**、终点自动闭合、L 型自动墙角斜切（Auto Miter）、**T 字 / 十字路口墙段中点吸附与自动打断**（自动迁移原有门洞并防止多墙斜切畸变）、角度/长度吸附。
 - **多边形楼板（Floor）**：逐点绘制任意多边形楼板，支持网格吸附、墙顶吸附、**多洞口掏空模式**（绘制楼梯井/天井洞口，自动生成洞口内壁与逐三角凸包碰撞）。
-- **楼梯绘制（Stair）**：两点交互绘制程序化楼梯，可自定义宽度、总高度、台阶数与材质，支持平滑斜坡碰撞（角色上楼更顺滑）与逐级台阶碰撞切换。
-- **坡道绘制（Ramp）**：两点交互绘制程序化坡道，支持自定义起始/终止高度、宽度与材质。
+- **楼梯绘制（Stair）**：两点交互绘制程序化楼梯，支持**一键匹配当前层高与推荐台阶数**、**超坡度/过陡踏步实时标红预警 HUD**，可自定义宽度、总高度、台阶数与材质，支持平滑斜坡碰撞（角色上楼更顺滑）与逐级台阶碰撞切换。
+- **坡道绘制（Ramp）**：两点交互绘制程序化坡道，支持一键匹配层高与超过 `44.7°` 坡度标红预警 HUD，可自定义起始/终止高度、宽度与材质。
 - **柱 / 过梁 / 掩体（Block）**：支持方柱、圆柱（6–64 可调分段数）、过梁/横梁与掩体盒；方柱/圆柱可自动贴合当前层高，过梁与掩体支持单击放置或拖拉两点动态定义跨度与朝向；内置**半高掩体（110cm）/ 全高掩体（220cm）/ 台座 / 贴顶过梁**一键预设。
 - **护栏绘制（Railing）**：支持连续折线绘制水平或斜向参数化护栏（可调护栏高度、扶手宽度、立柱间距、中/下横杆），自动生成斜向包络凸包碰撞防止角色坠落。
-- **参考平面图（Reference）**：在视口中导入并叠加平面参考图，支持缩放、不透明度、X/Y 偏移与 Z 高度调节，便于按图描边搭建。
+- **参考平面图（Reference）**：在视口中导入并叠加平面参考图，支持**两点比例尺精准校准**、**Yaw 旋转（含 ±90° 快捷旋转）**、**按楼层绑定独立参考图（切层自动切换）**，以及缩放、不透明度、偏移与高度调节。
 
 ### 2. 建筑拓扑联动与自动化
 - **闭合墙体一键生成地板 / 天花板**：基于平面半边法（Planar Half-Edge Minimal Cycle）自动识别同层或选中墙体围合的多个房间轮廓，一键批量生成地板或墙顶天花板（自动跳过重复楼板）。
@@ -29,7 +29,7 @@
 - **拱形开洞与参数化门窗框**：墙体开洞支持**矩形 / 圆拱 / 哥特尖拱**，并可一键开启参数化门框/窗框占位几何（带独立 `FrameMaterial` 材质槽与凸出窗台板），内置单开门、带框门、双开门、带框窗、圆拱门、尖拱门快捷预设。
 
 ### 3. 多层楼层工作平面与工程化管线
-- **多层 WorkPlane 管理**：常驻 Slate 控制栏支持快速切换活动楼层（`B1 / 1F / 2F ...`）、自定义层高（Story Height）、锁定工作平面高度、视口参考网格，以及**单层隔离**与**隐藏上层（剖切视角）**。
+- **多层 WorkPlane 管理与工程化整理**：常驻 Slate 控制栏支持快速切换活动楼层（`B1 / 1F / 2F ...`）、**整层一键复制到上/下层**、自定义层高（Story Height）、锁定工作平面高度、视口参考网格、**单层隔离**与**隐藏上层（剖切视角）**；支持 **World Outliner 自动按楼层/类型归档**、编辑器工具参数 `GConfig` 持久化，以及**纯代码白盒刻度材质包一键生成**（1m/50cm/10cm 网格分构件配色，100% 支持烘焙与 Shipping 打包）。
 - **Runtime + Editor 双模块安全打包**：核心构件位于 `WorldCreation`（Runtime）模块，编辑器工具隔离于 `WorldCreationEditor`（Editor）模块，确保项目 **Packaging（Development / Shipping）** 无编辑器依赖报错，同时保持旧 `.umap` 关卡 100% 兼容。
 - **高质量程序化网格与 UE 原生撤回**：统一由 `FWorldCreationMeshBuilder` 生成单面正确绕序法线、世界比例 Planar UV（100cm = 1 tile）与简洁凸包碰撞；所有创建、编辑、拖拽与删除操作全面接入 UE 原生 `FScopedTransaction` / `Ctrl+Z` / `Ctrl+Y`。
 - **一键烘焙 `StaticMesh` 资产**：基于 `FMeshDescription` 支持单选导出或合并全关卡白盒构件为带多材质槽与凸包碰撞的 `UStaticMesh` 资产，并支持一键原地替换为 `AStaticMeshActor`（可 `Ctrl+Z` 撤回）。
@@ -45,8 +45,9 @@
 | `Backspace` | 回退绘制中的上一个顶点/墙段/护栏段；选择模式下删除选中的楼板顶点或门洞 |
 | `Delete` | 删除当前选中的建筑构件（支持多选）或门洞 |
 | `Esc` | 取消当前绘制状态，或取消全部选中 |
-| `Shift + 左键点击` | 在选择工具中多选/反选建筑构件（支持同类批量改参） |
-| `Ctrl+Z` / `Ctrl+Y` | UE 原生撤回 / 重做（覆盖所有绘制、锚点/顶点拖拽、开洞、拓扑生成与烘焙替换） |
+| `Shift + 左键点击` | 在选择工具中多选/反选建筑构件（支持同类批量改参）；空白处拖拽支持 2D 框选（`Alt` 减选） |
+| `Ctrl+D` | 原地/微偏移复制当前选中的建筑构件（支持多选批量复制） |
+| `Ctrl+Z` / `Ctrl+Y` | UE 原生撤回 / 重做（覆盖所有绘制、锚点/顶点拖拽、开洞、复制、整层复制、拓扑生成与烘焙替换） |
 
 ---
 
@@ -115,7 +116,7 @@ WorldCreation/
     │   ├── Public/
     │   │   ├── WorldCreationModule.h
     │   │   ├── WorldCreationMeshBuilder.h           # 统一几何构建器（法线/切线/Planar UV/多段写入）
-    │   │   ├── WorldCreationWallActor.h             # 墙体、斜切、矩形/圆拱/尖拱开洞与参数化门窗框
+    │   │   ├── WorldCreationWallActor.h             # 墙体、弧形墙、内外双材质、拱形开洞与门扇/玻璃占位
     │   │   ├── WorldCreationFloorActor.h            # 多边形楼板与多洞口三角剖分（Eberly + Ear Clipping）
     │   │   ├── WorldCreationStairActor.h            # 程序化楼梯（平滑斜坡/逐级凸包碰撞）
     │   │   ├── WorldCreationRampActor.h             # 程序化坡道
@@ -128,12 +129,14 @@ WorldCreation/
         ├── Public/
         │   ├── WorldCreationEditorModule.h
         │   ├── WorldCreationStyle.h                 # SVG 样式集注册
-        │   ├── WorldCreationEditorMode.h            # 编辑器模式、多层 WorkPlane 与快捷键分发
+        │   ├── WorldCreationEditorMode.h            # 编辑器模式、多层 WorkPlane、整层复制与 Outliner 归档
         │   ├── WorldCreationEditorModeCommands.h    # 工具命令与热键绑定
         │   ├── WorldCreationEditorModeToolkit.h     # 自定义 Slate 控制栏与上下文快捷面板
+        │   ├── WorldCreationEditorSettings.h        # EditorPerProjectUserSettings 配置与分楼层参考图持久化
+        │   ├── WorldCreationMaterialFactory.h       # 纯代码白盒刻度材质资产生成器（1m/50cm/10cm 网格）
         │   ├── WorldCreationMeshBaker.h             # FMeshDescription StaticMesh 烘焙与合并器
-        │   ├── WorldCreationArchitectureSolver.h    # 闭合房间识别、T/十字打断、楼梯挖洞与护栏生成
-        │   └── WorldCreationFloorPlanActor.h        # 参考平面图叠加 Actor
+        │   ├── WorldCreationArchitectureSolver.h    # 闭合房间识别（含弧形墙）、T/十字打断、楼梯挖洞与护栏生成
+        │   └── WorldCreationFloorPlanActor.h        # 参考平面图叠加 Actor（支持 Yaw 旋转与两点校准）
         └── Private/
             ├── *.cpp
             └── Tools/

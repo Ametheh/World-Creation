@@ -4,6 +4,41 @@
 
 ---
 
+## [v1.2.0] - 2026-12-06
+
+本次更新聚焦 **高频白盒建模效率与现有工具深度打磨**，补齐墙体三绘制模式（含参数化弧形墙）、内外双面材质、门窗占位、视口框选、复制/阵列与整层复制、World Outliner 自动归档、配置持久化、参考图两点校准与纯代码白盒刻度材质生成器，并通过 UE 5.9 `UnrealEditor` / `UnrealGame Development` / `UnrealGame Shipping` 全目标实机编译验证。
+
+### 墙体与门窗系统升级（1.2-A & 1.2-B）
+- **墙体内外双面独立材质与朝向翻转**
+  - `FWallParameters` 新增 `OuterMaterial`（`+Y` 外墙面）、`InnerMaterial`（`-Y` 内墙面）与 `LeafMaterial`（门扇/玻璃），未指定时自动回退原有 `WallMaterial`，保持旧 `.umap` 关卡 100% 兼容。
+  - `AWorldCreationWallActor` 新增 `FlipWallFacing()` 及 `SelectTool` 一键「翻转墙面朝向」按钮。
+- **参数化弧形墙与弧面开洞 / 闭环地板联动**
+  - `AWorldCreationWallActor` 支持单个参数化弧形墙（`bIsCurved`、`CurveArcOffset` 矢高、`ArcSegments` 4–64 分段），支持沿弧长矩形开洞、门窗框与逐段凸包碰撞。
+  - `FWorldCreationArchitectureSolver::DetectClosedWallLoops` 升级为调用 `SampleCenterlinePoints()`，包含弧形墙的闭合房间同样支持一键生成贴合弧边的地板与天花板。
+- **墙体工具三绘制模式（`WallTool`）**
+  - 支持在常驻面板或属性栏一键切换 **连续折线 / 矩形房间（两点拉框一键生四面闭合墙并可选自动配地板）/ 三点弧形墙**，附带实时面积、半径与弧长 HUD。
+- **门扇 / 玻璃窗白盒占位（`FWallOpening`）**
+  - 新增 `EWallOpeningFillType`（`None` / `DoorLeaf` / `GlassPane`），门扇支持自定义开启角度（`0°–135°`）、开门方向翻转与门把手占位，玻璃窗支持拱顶扇形玻璃与宽窗竖向中梃，默认关闭碰撞方便 PIE 跑图穿行。
+
+### 选区、多层效率与工程化整理（1.2-B & 1.2-C）
+- **视口 2D 框选、`Ctrl+D` 复制与线性阵列**
+  - `SelectTool` 空白处拖拽支持 2D 屏幕框选（`Shift` 加选 / `Alt` 减选）；新增 `Ctrl+D` 复制选中构件、按数量与 `(dX, dY, dZ)` 步进偏移执行线性阵列复制，以及按类型（墙/楼板/楼梯/柱掩体/护栏）一键快选本层构件。
+- **整层一键复制（`DuplicateActiveFloor`）**
+  - 常驻楼层控制栏新增「整层→上层」与「整层→下层」按钮，完整克隆当前层全部 6 类构件并按层高偏移坐标、更新楼层号与墙角斜切（单事务可 `Ctrl+Z` 撤回）。
+- **World Outliner 自动归档与编辑器配置持久化**
+  - 所有工具新建或复制的构件自动按 `WorldCreation/<楼层>/<类型>` 归档，并提供一键「整理 Outliner」按钮。
+  - 新增 `UWorldCreationEditorSettings`（`EditorPerProjectUserSettings`），自动持久化层高、吸附、材质软引用、门洞偏好与分楼层参考图绑定，重启编辑器无缝恢复。
+
+### 参考图升级、坡度校验 HUD 与纯代码白盒刻度材质（1.2-D）
+- **参考平面图工具全面升级（`ReferenceTool` / `FloorPlanActor`）**
+  - 支持 **两点比例尺校准**（点选图上已知长度两点并按目标厘米数反算精确缩放）、**Yaw 旋转**（含 `±90°` 快捷按钮）以及 **按楼层绑定独立参考图**（`PageUp/PageDown` 切层自动切换）。
+- **楼梯 / 坡道一键匹配层高与超坡度预警 HUD**
+  - 新增「一键匹配当前层高」按钮（楼梯同步按 17cm 推荐踏步高自动计算台阶数）；绘制及选中阶段实时显示坡度角与单级踏步高×深，超过 UE 角色默认最大行走坡度（`44.7°`）或过陡踏步时自动标红预警。
+- **纯代码白盒刻度材质生成器（`FWorldCreationMaterialFactory`）**
+  - 保持插件 `CanContainContent: false` 零二进制仓库洁净度，一键在项目 `/Game/WorldCreation/Materials/` 自动生成真实持久化的 `1m / 50cm / 10cm` 刻度网格纹理、主材质、半透明玻璃材质与分构件色系材质实例，100% 兼容 `MeshBaker` 烘焙与 Shipping 打包。
+
+---
+
 ## [v1.1.0] - 2026-12-04
 
 本次更新完成了 **Phase 1 – Phase 4** 全阶段优化与功能升级，将插件重构为可安全打包的 **Runtime + Editor 双模块架构**，扩充至 **8 大一体化白盒建模工具**，补齐多层工作平面、建筑拓扑联动与 `StaticMesh` 烘焙管线，并修复了多处核心几何、撤销与编辑器交互问题。
