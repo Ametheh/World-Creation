@@ -4,6 +4,7 @@
 #include "WorldCreationEditorMode.h"
 #include "WorldCreationEditorSettings.h"
 #include "WorldCreationArchitectureSolver.h"
+#include "WorldCreationMeshBuilder.h"
 
 #include "Editor.h"
 #include "Engine/World.h"
@@ -297,6 +298,10 @@ TArray<AActor*> UWorldCreationSubsystem::ImportBlueprintFromJson(
 
 	TArray<AWorldCreationWallActor*> SpawnedWalls;
 
+	{
+	// 批量导入期间抑制每个 setter 的网格重建，统一在循环结束后重建一次
+	const FWorldCreationRebuildSuppressor SuppressRebuild;
+
 	for (const FWCWallBlueprint& Item : BP.Walls)
 	{
 		FWallParameters P;
@@ -537,11 +542,20 @@ TArray<AActor*> UWorldCreationSubsystem::ImportBlueprintFromJson(
 			Spawned.Add(Rf);
 		}
 	}
+	}
 
-	// 导入完成后统一更新墙角斜切
-	for (AWorldCreationWallActor* W : SpawnedWalls)
+	// 导入完成后统一重建网格与墙角斜切（墙体由批量斜切流程负责重建）
+	for (AActor* SpawnedActor : Spawned)
 	{
-		AWorldCreationWallActor::UpdateWallAndNeighbors(W, World);
+		if (!SpawnedActor || SpawnedActor->IsA<AWorldCreationWallActor>())
+		{
+			continue;
+		}
+		UWorldCreationEditorMode::RebuildBuildActorMesh(SpawnedActor);
+	}
+	if (SpawnedWalls.Num() > 0)
+	{
+		AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(SpawnedWalls, World);
 	}
 
 	return Spawned;
@@ -573,13 +587,20 @@ AWorldCreationWallActor* UWorldCreationSubsystem::CreateWall(const FWallParamete
 	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SP.ObjectFlags = RF_Transactional;
 
-	AWorldCreationWallActor* W = World->SpawnActor<AWorldCreationWallActor>(
-		AWorldCreationWallActor::StaticClass(), FTransform((Params.StartPoint + Params.EndPoint) * 0.5f), SP);
+	AWorldCreationWallActor* W = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		W = World->SpawnActor<AWorldCreationWallActor>(
+			AWorldCreationWallActor::StaticClass(), FTransform((Params.StartPoint + Params.EndPoint) * 0.5f), SP);
+		if (W)
+		{
+			W->Modify();
+			W->SetWallParameters(Params);
+			if (!Label.IsEmpty()) W->SetActorLabel(Label);
+		}
+	}
 	if (W)
 	{
-		W->Modify();
-		W->SetWallParameters(Params);
-		if (!Label.IsEmpty()) W->SetActorLabel(Label);
 		AWorldCreationWallActor::UpdateWallAndNeighbors(W, World);
 		AssignFolderIfEnabled(W);
 	}
@@ -610,14 +631,21 @@ AWorldCreationFloorActor* UWorldCreationSubsystem::CreateFloor(const TArray<FVec
 	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SP.ObjectFlags = RF_Transactional;
 
-	AWorldCreationFloorActor* F = World->SpawnActor<AWorldCreationFloorActor>(
-		AWorldCreationFloorActor::StaticClass(), FTransform(Centroid), SP);
+	AWorldCreationFloorActor* F = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		F = World->SpawnActor<AWorldCreationFloorActor>(
+			AWorldCreationFloorActor::StaticClass(), FTransform(Centroid), SP);
+		if (F)
+		{
+			F->Modify();
+			F->SetFloorGeometry(Params, Vertices);
+			if (!Label.IsEmpty()) F->SetActorLabel(Label);
+		}
+	}
 	if (F)
 	{
-		F->Modify();
-		F->SetFloorParameters(Params);
-		F->SetVertices(Vertices);
-		if (!Label.IsEmpty()) F->SetActorLabel(Label);
+		UWorldCreationEditorMode::RebuildBuildActorMesh(F);
 		AssignFolderIfEnabled(F);
 	}
 	return F;
@@ -633,13 +661,21 @@ AWorldCreationStairActor* UWorldCreationSubsystem::CreateStair(const FStairParam
 	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SP.ObjectFlags = RF_Transactional;
 
-	AWorldCreationStairActor* S = World->SpawnActor<AWorldCreationStairActor>(
-		AWorldCreationStairActor::StaticClass(), FTransform((Params.StartPoint + Params.EndPoint) * 0.5f), SP);
+	AWorldCreationStairActor* S = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		S = World->SpawnActor<AWorldCreationStairActor>(
+			AWorldCreationStairActor::StaticClass(), FTransform((Params.StartPoint + Params.EndPoint) * 0.5f), SP);
+		if (S)
+		{
+			S->Modify();
+			S->SetStairParameters(Params);
+			if (!Label.IsEmpty()) S->SetActorLabel(Label);
+		}
+	}
 	if (S)
 	{
-		S->Modify();
-		S->SetStairParameters(Params);
-		if (!Label.IsEmpty()) S->SetActorLabel(Label);
+		UWorldCreationEditorMode::RebuildBuildActorMesh(S);
 		AssignFolderIfEnabled(S);
 	}
 	return S;
@@ -655,13 +691,21 @@ AWorldCreationRampActor* UWorldCreationSubsystem::CreateRamp(const FRampParamete
 	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SP.ObjectFlags = RF_Transactional;
 
-	AWorldCreationRampActor* R = World->SpawnActor<AWorldCreationRampActor>(
-		AWorldCreationRampActor::StaticClass(), FTransform((Params.StartPoint + Params.EndPoint) * 0.5f), SP);
+	AWorldCreationRampActor* R = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		R = World->SpawnActor<AWorldCreationRampActor>(
+			AWorldCreationRampActor::StaticClass(), FTransform((Params.StartPoint + Params.EndPoint) * 0.5f), SP);
+		if (R)
+		{
+			R->Modify();
+			R->SetRampParameters(Params);
+			if (!Label.IsEmpty()) R->SetActorLabel(Label);
+		}
+	}
 	if (R)
 	{
-		R->Modify();
-		R->SetRampParameters(Params);
-		if (!Label.IsEmpty()) R->SetActorLabel(Label);
+		UWorldCreationEditorMode::RebuildBuildActorMesh(R);
 		AssignFolderIfEnabled(R);
 	}
 	return R;
@@ -677,13 +721,21 @@ AWorldCreationBlockActor* UWorldCreationSubsystem::CreateBlock(const FBlockParam
 	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SP.ObjectFlags = RF_Transactional;
 
-	AWorldCreationBlockActor* B = World->SpawnActor<AWorldCreationBlockActor>(
-		AWorldCreationBlockActor::StaticClass(), FTransform(Params.Location), SP);
+	AWorldCreationBlockActor* B = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		B = World->SpawnActor<AWorldCreationBlockActor>(
+			AWorldCreationBlockActor::StaticClass(), FTransform(Params.Location), SP);
+		if (B)
+		{
+			B->Modify();
+			B->SetBlockParameters(Params);
+			if (!Label.IsEmpty()) B->SetActorLabel(Label);
+		}
+	}
 	if (B)
 	{
-		B->Modify();
-		B->SetBlockParameters(Params);
-		if (!Label.IsEmpty()) B->SetActorLabel(Label);
+		UWorldCreationEditorMode::RebuildBuildActorMesh(B);
 		AssignFolderIfEnabled(B);
 	}
 	return B;
@@ -699,13 +751,21 @@ AWorldCreationRailingActor* UWorldCreationSubsystem::CreateRailing(const FRailin
 	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SP.ObjectFlags = RF_Transactional;
 
-	AWorldCreationRailingActor* Rl = World->SpawnActor<AWorldCreationRailingActor>(
-		AWorldCreationRailingActor::StaticClass(), FTransform((Params.StartPoint + Params.EndPoint) * 0.5f), SP);
+	AWorldCreationRailingActor* Rl = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		Rl = World->SpawnActor<AWorldCreationRailingActor>(
+			AWorldCreationRailingActor::StaticClass(), FTransform((Params.StartPoint + Params.EndPoint) * 0.5f), SP);
+		if (Rl)
+		{
+			Rl->Modify();
+			Rl->SetRailingParameters(Params);
+			if (!Label.IsEmpty()) Rl->SetActorLabel(Label);
+		}
+	}
 	if (Rl)
 	{
-		Rl->Modify();
-		Rl->SetRailingParameters(Params);
-		if (!Label.IsEmpty()) Rl->SetActorLabel(Label);
+		UWorldCreationEditorMode::RebuildBuildActorMesh(Rl);
 		AssignFolderIfEnabled(Rl);
 	}
 	return Rl;
@@ -726,14 +786,21 @@ AWorldCreationRoofActor* UWorldCreationSubsystem::CreateRoof(const TArray<FVecto
 	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SP.ObjectFlags = RF_Transactional;
 
-	AWorldCreationRoofActor* Rf = World->SpawnActor<AWorldCreationRoofActor>(
-		AWorldCreationRoofActor::StaticClass(), FTransform(Centroid), SP);
+	AWorldCreationRoofActor* Rf = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		Rf = World->SpawnActor<AWorldCreationRoofActor>(
+			AWorldCreationRoofActor::StaticClass(), FTransform(Centroid), SP);
+		if (Rf)
+		{
+			Rf->Modify();
+			Rf->SetRoofGeometry(Params, BaseVertices);
+			if (!Label.IsEmpty()) Rf->SetActorLabel(Label);
+		}
+	}
 	if (Rf)
 	{
-		Rf->Modify();
-		Rf->SetRoofParameters(Params);
-		Rf->SetBaseVertices(BaseVertices);
-		if (!Label.IsEmpty()) Rf->SetActorLabel(Label);
+		UWorldCreationEditorMode::RebuildBuildActorMesh(Rf);
 		AssignFolderIfEnabled(Rf);
 	}
 	return Rf;

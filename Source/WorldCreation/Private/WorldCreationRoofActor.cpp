@@ -381,6 +381,16 @@ void AWorldCreationRoofActor::SetBaseVertices(const TArray<FVector>& InVertices)
 	RebuildMesh();
 }
 
+void AWorldCreationRoofActor::SetRoofGeometry(const FRoofParameters& InParams, const TArray<FVector>& InVertices)
+{
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		SetRoofParameters(InParams);
+		SetBaseVertices(InVertices);
+	}
+	RebuildMesh();
+}
+
 FVector AWorldCreationRoofActor::GetRoofCenter() const
 {
 	if (BaseVertices.Num() == 0)
@@ -630,7 +640,7 @@ bool AWorldCreationRoofActor::GetRidgeSegmentWorld(FVector& OutStart, FVector& O
 
 void AWorldCreationRoofActor::RebuildMesh()
 {
-	if (!RoofMesh)
+	if (!RoofMesh || FWorldCreationMeshBuilder::IsRebuildSuppressed())
 	{
 		return;
 	}
@@ -834,8 +844,14 @@ void AWorldCreationRoofActor::RebuildMesh()
 		}
 	}
 
-	// 上传网格 Section
-	RoofMesh->ClearAllMeshSections();
+	// 上传网格 Section（覆盖式写入，避免先 ClearAllMeshSections 触发额外一次物理更新）
+	const int32 OldSectionCount = RoofMesh->GetNumSections();
+	const int32 NewSectionCount = (!RoofBuilder.IsEmpty() ? 1 : 0) + (!FasciaBuilder.IsEmpty() ? 1 : 0);
+	if (NewSectionCount == 0 || OldSectionCount > NewSectionCount)
+	{
+		// Dropping sections needs a full clear so PMC's section array shrinks; otherwise overwrite in place.
+		RoofMesh->ClearAllMeshSections();
+	}
 	UMaterialInterface* DefaultMat = UMaterial::GetDefaultMaterial(EMaterialDomain::MD_Surface);
 	UMaterialInterface* MainMat = RoofParams.RoofMaterial.Get() ? RoofParams.RoofMaterial.Get() : DefaultMat;
 	UMaterialInterface* TrimMat = RoofParams.FasciaMaterial.Get() ? RoofParams.FasciaMaterial.Get() : MainMat;
@@ -843,33 +859,18 @@ void AWorldCreationRoofActor::RebuildMesh()
 	int32 NextSection = 0;
 	if (!RoofBuilder.IsEmpty())
 	{
-		RoofBuilder.ApplyToComponent(RoofMesh, bCreatePhysicsCollision, NextSection, false);
+		RoofBuilder.ApplyToComponent(RoofMesh, false, NextSection, false);
 		RoofMesh->SetMaterial(NextSection, MainMat);
 		++NextSection;
 	}
 	if (!FasciaBuilder.IsEmpty())
 	{
-		FasciaBuilder.ApplyToComponent(RoofMesh, bCreatePhysicsCollision, NextSection, false);
+		FasciaBuilder.ApplyToComponent(RoofMesh, false, NextSection, false);
 		RoofMesh->SetMaterial(NextSection, TrimMat);
 		++NextSection;
 	}
-
-	// 简单凸包碰撞
-	RoofMesh->ClearCollisionConvexMeshes();
-	if (bCreatePhysicsCollision)
-	{
-		RoofMesh->bUseComplexAsSimpleCollision = false;
-		for (const TArray<FVector>& Hull : ConvexHulls)
-		{
-			RoofMesh->AddCollisionConvexMesh(Hull);
-		}
-		RoofMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-		RoofMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
-	}
-	else
-	{
-		RoofMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	}
+	// 简单凸包碰撞批量提交（单次物理重建）
+	FWorldCreationMeshBuilder::ApplyConvexCollision(RoofMesh, ConvexHulls, bCreatePhysicsCollision);
 }
 
 #if WITH_EDITOR

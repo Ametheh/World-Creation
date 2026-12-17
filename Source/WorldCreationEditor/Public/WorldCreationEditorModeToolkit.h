@@ -34,7 +34,12 @@ public:
 	virtual FName GetToolkitFName() const override;
 	virtual FText GetBaseToolkitName() const override;
 
+protected:
+	virtual void OnToolStarted(UInteractiveToolManager* Manager, UInteractiveTool* Tool) override;
+	virtual void OnToolEnded(UInteractiveToolManager* Manager, UInteractiveTool* Tool) override;
+
 private:
+	void HandleToolPropertyModifiedDirectly(UObject* ChangedObject);
 	UWorldCreationEditorMode* GetWorldCreationMode() const;
 	UInteractiveTool* GetActiveTool() const;
 	UWorldCreationSelectTool* GetSelectTool() const;

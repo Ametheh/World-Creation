@@ -4,6 +4,7 @@
 
 #include "InteractiveToolBuilder.h"
 #include "BaseTools/ClickDragTool.h"
+#include "BaseBehaviors/BehaviorTargetInterfaces.h"
 #include "WorldCreationStairActor.h"
 #include "WorldCreationStairTool.generated.h"
 
@@ -95,7 +96,7 @@ public:
 };
 
 UCLASS()
-class WORLDCREATIONEDITOR_API UWorldCreationStairTool : public UInteractiveTool, public IClickDragBehaviorTarget
+class WORLDCREATIONEDITOR_API UWorldCreationStairTool : public UInteractiveTool, public IClickDragBehaviorTarget, public IMouseWheelBehaviorTarget
 {
 	GENERATED_BODY()
 
@@ -115,7 +116,15 @@ public:
 	virtual void OnClickRelease(const FInputDeviceRay& ReleasePos) override;
 	virtual void OnTerminateDragSequence() override;
 
+	// IMouseWheelBehaviorTarget
+	virtual FInputRayHit ShouldRespondToMouseWheel(const FInputDeviceRay& CurrentPos) override;
+	virtual void OnMouseWheelScrollUp(const FInputDeviceRay& CurrentPos) override;
+	virtual void OnMouseWheelScrollDown(const FInputDeviceRay& CurrentPos) override;
+
 	void CancelDrawing();
+	/** 按固定步长调整楼梯宽度 / 高度（Direction: +1 增大, -1 减小） */
+	void AdjustWidth(int32 Direction);
+	void AdjustHeight(int32 Direction);
 	void FitToActiveStoryHeight();
 	void SetStairShape(EWorldCreationStairShape NewShape);
 	EWorldCreationStairShape GetStairShape() const;
@@ -130,6 +139,7 @@ protected:
 	FVector SnapToAnchor(const FVector& RawPos, bool& bOutSnapped) const;
 	void DrawAnchorCross(FPrimitiveDrawInterface* PDI, const FVector& Pos, FColor Col) const;
 	void RefreshAnchorsFromWorld();
+	void HandleWheelAdjust(int32 Direction);
 
 protected:
 	UPROPERTY()

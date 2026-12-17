@@ -85,6 +85,32 @@ void FWorldCreationEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitT
 		];
 }
 
+void FWorldCreationEditorModeToolkit::OnToolStarted(UInteractiveToolManager* Manager, UInteractiveTool* Tool)
+{
+	FModeToolkit::OnToolStarted(Manager, Tool);
+	if (Tool)
+	{
+		Tool->OnPropertyModifiedDirectlyByTool.AddSP(this, &FWorldCreationEditorModeToolkit::HandleToolPropertyModifiedDirectly);
+	}
+}
+
+void FWorldCreationEditorModeToolkit::OnToolEnded(UInteractiveToolManager* Manager, UInteractiveTool* Tool)
+{
+	if (Tool)
+	{
+		Tool->OnPropertyModifiedDirectlyByTool.RemoveAll(this);
+	}
+	FModeToolkit::OnToolEnded(Manager, Tool);
+}
+
+void FWorldCreationEditorModeToolkit::HandleToolPropertyModifiedDirectly(UObject* ChangedObject)
+{
+	if (DetailsView.IsValid())
+	{
+		DetailsView->InvalidateCachedState();
+	}
+}
+
 TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildWorkPlaneSection()
 {
 	return SNew(SBorder)
@@ -923,6 +949,12 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 							return FReply::Handled();
 						})
 					]
+					+ SWrapBox::Slot()
+					.VAlign(VAlign_Center)
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("WallWheelHint", "Ctrl+滚轮 调墙厚 / Shift+滚轮 调墙高（10cm/格）"))
+					]
 				]
 			]
 
@@ -1072,7 +1104,7 @@ TSharedRef<SWidget> FWorldCreationEditorModeToolkit::BuildContextActionsSection(
 					.VAlign(VAlign_Center)
 					[
 						SNew(STextBlock)
-						.Text(LOCTEXT("StairRampHint", "左键拖动生成（超 44.7° 自动标红预警）"))
+						.Text(LOCTEXT("StairRampHint", "左键拖动生成（超 44.7° 自动标红预警）| 楼梯：Ctrl+滚轮 调宽 / Shift+滚轮 调高"))
 					]
 				]
 			]

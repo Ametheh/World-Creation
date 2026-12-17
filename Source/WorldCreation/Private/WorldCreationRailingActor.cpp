@@ -112,7 +112,7 @@ void AWorldCreationRailingActor::SyncParametersFromActorTransform()
 
 void AWorldCreationRailingActor::RebuildMesh()
 {
-	if (!RailingMesh)
+	if (!RailingMesh || FWorldCreationMeshBuilder::IsRebuildSuppressed())
 	{
 		return;
 	}
@@ -222,10 +222,10 @@ void AWorldCreationRailingActor::RebuildMesh()
 		}
 	}
 
-	Builder.ApplyToComponent(RailingMesh, bCreatePhysicsCollision, 0);
+	Builder.ApplyToComponent(RailingMesh, false, 0);
 
-	// 单个包络斜向凸包碰撞体，防止角色穿过或坠落
-	RailingMesh->ClearCollisionConvexMeshes();
+	// 单个包络斜向凸包碰撞体，防止角色穿过或坠落（批量提交，单次物理重建）
+	TArray<TArray<FVector>> Hulls;
 	if (bCreatePhysicsCollision)
 	{
 		const float CollHalfW = FMath::Max(RailHalfW, PostHalf);
@@ -239,16 +239,9 @@ void AWorldCreationRailingActor::RebuildMesh()
 		Hull.Add(FVector( HalfLen, -CollHalfW, ZE + H));
 		Hull.Add(FVector( HalfLen,  CollHalfW, ZE + H));
 		Hull.Add(FVector(-HalfLen,  CollHalfW, ZS + H));
-
-		RailingMesh->bUseComplexAsSimpleCollision = false;
-		RailingMesh->AddCollisionConvexMesh(Hull);
-		RailingMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-		RailingMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
+		Hulls.Add(MoveTemp(Hull));
 	}
-	else
-	{
-		RailingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	}
+	FWorldCreationMeshBuilder::ApplyConvexCollision(RailingMesh, Hulls, bCreatePhysicsCollision);
 
 	UMaterialInterface* MatToUse = RailingParams.RailingMaterial.Get();
 	if (!MatToUse)

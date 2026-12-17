@@ -603,7 +603,7 @@ void AWorldCreationStairActor::GetWorldRailingSegments(TArray<TPair<FVector, FVe
 
 void AWorldCreationStairActor::RebuildMesh()
 {
-	if (!StairMesh)
+	if (!StairMesh || FWorldCreationMeshBuilder::IsRebuildSuppressed())
 	{
 		return;
 	}
@@ -796,23 +796,9 @@ void AWorldCreationStairActor::RebuildMesh()
 		}
 	}
 
-	Builder.ApplyToComponent(StairMesh, bCreatePhysicsCollision);
+	Builder.ApplyToComponent(StairMesh, false);
 
-	StairMesh->ClearCollisionConvexMeshes();
-	if (bCreatePhysicsCollision)
-	{
-		StairMesh->bUseComplexAsSimpleCollision = false;
-		for (const TArray<FVector>& Hull : ConvexHulls)
-		{
-			StairMesh->AddCollisionConvexMesh(Hull);
-		}
-		StairMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-		StairMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
-	}
-	else
-	{
-		StairMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	}
+	FWorldCreationMeshBuilder::ApplyConvexCollision(StairMesh, ConvexHulls, bCreatePhysicsCollision);
 
 	UMaterialInterface* MatToUse = StairParams.StairMaterial.Get();
 	if (!MatToUse)

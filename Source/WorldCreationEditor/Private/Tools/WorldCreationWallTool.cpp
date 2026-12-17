@@ -3,6 +3,7 @@
 #include "WorldCreationWallTool.h"
 #include "WorldCreationEditorMode.h"
 #include "WorldCreationArchitectureSolver.h"
+#include "WorldCreationMeshBuilder.h"
 #include "WorldCreationFloorActor.h"
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
@@ -10,6 +11,8 @@
 #include "ToolBuilderUtil.h"
 #include "BaseBehaviors/ClickDragBehavior.h"
 #include "BaseBehaviors/MouseHoverBehavior.h"
+#include "BaseBehaviors/MouseWheelBehavior.h"
+#include "Framework/Application/SlateApplication.h"
 
 #include "CollisionQueryParams.h"
 #include "Engine/World.h"
@@ -125,6 +128,15 @@ void UWorldCreationWallTool::Setup()
 	UClickDragInputBehavior* ClickDragBehavior = NewObject<UClickDragInputBehavior>();
 	ClickDragBehavior->Initialize(this);
 	AddInputBehavior(ClickDragBehavior);
+
+	// 修饰键 + 滚轮：Ctrl 调整墙体厚度，Shift 调整墙体高度（固定步长 10 cm）
+	UMouseWheelInputBehavior* WheelBehavior = NewObject<UMouseWheelInputBehavior>();
+	WheelBehavior->Initialize(this);
+	WheelBehavior->ModifierCheckFunc = [](const FInputDeviceState& InputState)
+	{
+		return InputState.bCtrlKeyDown || InputState.bShiftKeyDown;
+	};
+	AddInputBehavior(WheelBehavior);
 
 	auto HandleHoverPoint = [this](const FInputDeviceRay& DevicePos)
 	{
@@ -262,6 +274,10 @@ void UWorldCreationWallTool::Setup()
 
 void UWorldCreationWallTool::Shutdown(EToolShutdownType ShutdownType)
 {
+	if (ParentMode)
+	{
+		ParentMode->SaveSettingsToConfig();
+	}
 	if (PreviewWallActor)
 	{
 		PreviewWallActor->Destroy();
@@ -527,6 +543,85 @@ void UWorldCreationWallTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
 {
 }
 
+FInputRayHit UWorldCreationWallTool::ShouldRespondToMouseWheel(const FInputDeviceRay& CurrentPos)
+{
+	if (!Properties || !FSlateApplication::IsInitialized())
+	{
+		return FInputRayHit();
+	}
+	const FModifierKeysState Modifiers = FSlateApplication::Get().GetModifierKeys();
+	if (Modifiers.IsControlDown() || Modifiers.IsShiftDown())
+	{
+		return FInputRayHit(TNumericLimits<float>::Max());
+	}
+	return FInputRayHit();
+}
+
+void UWorldCreationWallTool::OnMouseWheelScrollUp(const FInputDeviceRay& CurrentPos)
+{
+	HandleWheelAdjust(1);
+}
+
+void UWorldCreationWallTool::OnMouseWheelScrollDown(const FInputDeviceRay& CurrentPos)
+{
+	HandleWheelAdjust(-1);
+}
+
+void UWorldCreationWallTool::HandleWheelAdjust(int32 Direction)
+{
+	if (!FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	const FModifierKeysState Modifiers = FSlateApplication::Get().GetModifierKeys();
+	if (Modifiers.IsControlDown())
+	{
+		AdjustWidth(Direction);
+	}
+	else if (Modifiers.IsShiftDown())
+	{
+		AdjustHeight(Direction);
+	}
+}
+
+void UWorldCreationWallTool::AdjustWidth(int32 Direction)
+{
+	if (!Properties) return;
+	constexpr int32 Step = 10;
+	const int32 NewValue = FMath::Clamp(Properties->WallThickness + Direction * Step, 1, 500);
+	if (NewValue == Properties->WallThickness)
+	{
+		return;
+	}
+	Properties->WallThickness = NewValue;
+	if (ParentMode)
+	{
+		ParentMode->SavedWallThickness = NewValue;
+	}
+	Properties->StatusText = FString::Printf(TEXT("墙体厚度: %d cm  |  墙体高度: %d cm"), Properties->WallThickness, Properties->WallHeight);
+	UpdatePreview();
+	NotifyOfPropertyChangeByTool(Properties);
+}
+
+void UWorldCreationWallTool::AdjustHeight(int32 Direction)
+{
+	if (!Properties) return;
+	constexpr int32 Step = 10;
+	const int32 NewValue = FMath::Clamp(Properties->WallHeight + Direction * Step, 10, 1000);
+	if (NewValue == Properties->WallHeight)
+	{
+		return;
+	}
+	Properties->WallHeight = NewValue;
+	if (ParentMode)
+	{
+		ParentMode->SavedWallHeight = NewValue;
+	}
+	Properties->StatusText = FString::Printf(TEXT("墙体厚度: %d cm  |  墙体高度: %d cm"), Properties->WallThickness, Properties->WallHeight);
+	UpdatePreview();
+	NotifyOfPropertyChangeByTool(Properties);
+}
+
 FInputRayHit UWorldCreationWallTool::FindRayHit(const FRay& WorldRay, FVector& HitPos)
 {
 	const float WorkPlaneZ = ParentMode ? ParentMode->GetActiveWorkPlaneZ() : 0.0f;
@@ -711,7 +806,6 @@ void UWorldCreationWallTool::SpawnRectangleRoom()
 	FScopedTransaction Transaction(LOCTEXT("SpawnRectRoomTransaction", "拉框生成矩形房间"));
 	const int32 FloorLvl = ParentMode ? ParentMode->ActiveFloorLevel : 0;
 
-	TArray<AWorldCreationWallActor*> RoomWalls;
 	for (int32 i = 0; i < 4; ++i)
 	{
 		FWallParameters Params;
@@ -730,15 +824,11 @@ void UWorldCreationWallTool::SpawnRectangleRoom()
 		for (AWorldCreationWallActor* W : Created)
 		{
 			if (ParentMode) ParentMode->AssignWorldCreationFolder(W);
-			RoomWalls.Add(W);
 			SpawnedWalls.Add(W);
 		}
 	}
 
-	for (AWorldCreationWallActor* W : RoomWalls)
-	{
-		AWorldCreationWallActor::UpdateWallAndNeighbors(W, TargetWorld);
-	}
+	// 各段创建时已由 SpawnWallWithAutoSplit 批量刷新目标墙与邻墙斜切，这里不再逐墙重复更新。
 
 	// 可选一键自动配套地板
 	if (Properties->bRectAutoGenerateFloor)
@@ -750,19 +840,29 @@ void UWorldCreationWallTool::SpawnRectangleRoom()
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		SpawnParams.ObjectFlags = RF_Transactional;
-		if (AWorldCreationFloorActor* NewFloor = TargetWorld->SpawnActor<AWorldCreationFloorActor>(
-			AWorldCreationFloorActor::StaticClass(), FTransform(Center), SpawnParams))
+
+		FFloorParameters FP;
+		FP.Thickness = FMath::Max(SlabThick, 1.0f);
+		FP.Height = BaseZ;
+		FP.FloorMaterial = SlabMat;
+		FP.FloorLevel = FloorLvl;
+		TArray<FVector> Verts = { Corners[0], Corners[3], Corners[2], Corners[1] }; // CCW
+
+		AWorldCreationFloorActor* NewFloor = nullptr;
 		{
-			NewFloor->Modify();
-			FFloorParameters FP;
-			FP.Thickness = FMath::Max(SlabThick, 1.0f);
-			FP.Height = BaseZ;
-			FP.FloorMaterial = SlabMat;
-			FP.FloorLevel = FloorLvl;
-			NewFloor->SetFloorParameters(FP);
-			TArray<FVector> Verts = { Corners[0], Corners[3], Corners[2], Corners[1] }; // CCW
-			NewFloor->SetVertices(Verts);
-			NewFloor->SetActorLabel(FString::Printf(TEXT("RoomFloor_%dF"), FloorLvl >= 0 ? FloorLvl + 1 : FloorLvl));
+			const FWorldCreationRebuildSuppressor SuppressRebuild;
+			NewFloor = TargetWorld->SpawnActor<AWorldCreationFloorActor>(
+				AWorldCreationFloorActor::StaticClass(), FTransform(Center), SpawnParams);
+			if (NewFloor)
+			{
+				NewFloor->Modify();
+				NewFloor->SetFloorGeometry(FP, Verts);
+				NewFloor->SetActorLabel(FString::Printf(TEXT("RoomFloor_%dF"), FloorLvl >= 0 ? FloorLvl + 1 : FloorLvl));
+			}
+		}
+		if (NewFloor)
+		{
+			UWorldCreationEditorMode::RebuildBuildActorMesh(NewFloor);
 			if (ParentMode) ParentMode->AssignWorldCreationFolder(NewFloor);
 		}
 	}
@@ -801,13 +901,21 @@ void UWorldCreationWallTool::SpawnCurvedWallActor()
 	SpawnParams.ObjectFlags = RF_Transactional;
 
 	const FVector SpawnPos = (StartPoint + EndPoint) * 0.5f;
-	if (AWorldCreationWallActor* CurvedWall = TargetWorld->SpawnActor<AWorldCreationWallActor>(
-		AWorldCreationWallActor::StaticClass(), FTransform(SpawnPos), SpawnParams))
+	AWorldCreationWallActor* CurvedWall = nullptr;
 	{
-		CurvedWall->Modify();
-		CurvedWall->SetWallParameters(Params);
-		CurvedWall->SetActorLabel(FString::Printf(TEXT("CurvedWall_%d"), SpawnedWalls.Num() + 1));
-		if (ParentMode) ParentMode->AssignWorldCreationFolder(CurvedWall);
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		CurvedWall = TargetWorld->SpawnActor<AWorldCreationWallActor>(
+			AWorldCreationWallActor::StaticClass(), FTransform(SpawnPos), SpawnParams);
+		if (CurvedWall)
+		{
+			CurvedWall->Modify();
+			CurvedWall->SetWallParameters(Params);
+			CurvedWall->SetActorLabel(FString::Printf(TEXT("CurvedWall_%d"), SpawnedWalls.Num() + 1));
+			if (ParentMode) ParentMode->AssignWorldCreationFolder(CurvedWall);
+		}
+	}
+	if (CurvedWall)
+	{
 		AWorldCreationWallActor::UpdateWallAndNeighbors(CurvedWall, TargetWorld);
 		SpawnedWalls.Add(CurvedWall);
 		Properties->WallCount = SpawnedWalls.Num();

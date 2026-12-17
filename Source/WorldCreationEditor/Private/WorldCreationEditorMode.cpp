@@ -5,6 +5,7 @@
 #include "WorldCreationEditorModeCommands.h"
 #include "WorldCreationStyle.h"
 #include "WorldCreationMaterialFactory.h"
+#include "WorldCreationMeshBuilder.h"
 
 // UE 5.7+ moved this header to Tools/ subfolder
 #include "Tools/EdModeInteractiveToolsContext.h"
@@ -338,6 +339,18 @@ int32 UWorldCreationEditorMode::GetActorFloorLevel(const AActor* Actor, bool& bO
 	return 0;
 }
 
+void UWorldCreationEditorMode::RebuildBuildActorMesh(AActor* Actor)
+{
+	if (!Actor || !IsValid(Actor)) return;
+	if (AWorldCreationWallActor* Wall = Cast<AWorldCreationWallActor>(Actor)) Wall->RebuildMesh();
+	else if (AWorldCreationFloorActor* Floor = Cast<AWorldCreationFloorActor>(Actor)) Floor->RebuildMesh();
+	else if (AWorldCreationStairActor* Stair = Cast<AWorldCreationStairActor>(Actor)) Stair->RebuildMesh();
+	else if (AWorldCreationRampActor* Ramp = Cast<AWorldCreationRampActor>(Actor)) Ramp->RebuildMesh();
+	else if (AWorldCreationBlockActor* Block = Cast<AWorldCreationBlockActor>(Actor)) Block->RebuildMesh();
+	else if (AWorldCreationRailingActor* Railing = Cast<AWorldCreationRailingActor>(Actor)) Railing->RebuildMesh();
+	else if (AWorldCreationRoofActor* Roof = Cast<AWorldCreationRoofActor>(Actor)) Roof->RebuildMesh();
+}
+
 void UWorldCreationEditorMode::ApplyFloorVisibilityFilter()
 {
 	UWorld* World = GetWorld();
@@ -638,6 +651,9 @@ AActor* UWorldCreationEditorMode::CloneBuildActor(
 	AActor* Cloned = nullptr;
 	const FString BaseLabel = SourceActor->GetActorLabel();
 
+	{
+	const FWorldCreationRebuildSuppressor SuppressRebuild;
+
 	if (const AWorldCreationWallActor* SrcWall = Cast<AWorldCreationWallActor>(SourceActor))
 	{
 		FWallParameters P = SrcWall->GetWallParameters();
@@ -758,10 +774,15 @@ AActor* UWorldCreationEditorMode::CloneBuildActor(
 			Cloned = NewRoof;
 		}
 	}
+	}
 
-	if (Cloned && Mode)
+	if (Cloned)
 	{
-		Mode->AssignWorldCreationFolder(Cloned);
+		RebuildBuildActorMesh(Cloned);
+		if (Mode)
+		{
+			Mode->AssignWorldCreationFolder(Cloned);
+		}
 	}
 	return Cloned;
 }
@@ -808,9 +829,9 @@ int32 UWorldCreationEditorMode::DuplicateActiveFloor(int32 FloorDelta, bool bSwi
 		}
 	}
 
-	for (AWorldCreationWallActor* W : NewWalls)
+	if (NewWalls.Num() > 0)
 	{
-		AWorldCreationWallActor::UpdateWallAndNeighbors(W, World);
+		AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(NewWalls, World);
 	}
 
 	if (bSwitchToTargetFloor && ClonedCount > 0)

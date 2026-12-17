@@ -4,6 +4,23 @@
 
 ---
 
+## [Unreleased]
+
+### 墙体 / 楼梯快捷尺寸调整
+- **修饰键 + 滚轮步进调宽调高**：在墙体工具、楼梯工具及选择工具中，`Ctrl + 滚轮` 按 `10 cm` 步长调整宽度（墙体厚度 / 楼梯宽度），`Shift + 滚轮` 按 `10 cm` 步长调整高度（墙体高度 / 楼梯总高），属性面板与视口预览即时同步；选择工具支持对多选墙体/楼梯批量步进并纳入 `Ctrl+Z` 事务。
+- 工具面板补充对应快捷键提示文案。
+
+### 交互性能与碰撞 / 网格重建优化
+- **碰撞重建批量化**：所有程序化构件改用 `SetCollisionConvexMeshes` 一次性提交凸包（仅一次 `UpdateCollision`），移除逐凸包 `AddCollisionConvexMesh` 循环与 section 级 trimesh 碰撞生成，单次 `RebuildMesh` 的物理重建次数由 10+ 次降至 1 次。
+- **拖拽期间延后碰撞重建**：楼板顶点、门洞、共享锚点与 Transform Gizmo 拖拽期间仅更新渲染网格、延后碰撞计算，释放 / 结束编辑时统一完整重建并恢复碰撞。
+- **锚点去重与空间哈希**：`RefreshAnchors` 改用 `TSet` 去重并维护 2D 网格索引（`AnchorGrid`），悬停 / 点击锚点不再线性遍历全部锚点；拖拽期间与无关属性修改不再重复全场景刷新锚点。
+- **墙体斜切批量更新**：新增 `UpdateWallsAndNeighborsBatch`，一次收集场景墙体快照；邻墙斜切角未变化时跳过 `Modify` / `RebuildMesh`。整层复制、JSON 导入、墙体自动打断 / 分割与批量属性修改统一走批量更新，消除嵌套 O(N²) 全场景扫描。
+- **Spawn / 预览批量重建**：新增 `FWorldCreationRebuildSuppressor` 抑制批量创建期间的中间重建，新增 `SetFloorGeometry` / `SetRoofGeometry` 合并参数与顶点写入；JSON 导入、克隆、整层复制、拓扑生成、工具绘制与实时预览均只重建一次网格。
+- **Section 覆盖写入**：section 数量不变时直接覆盖更新，减少 `ClearAllMeshSections` / `ClearMeshSection` 触发的额外物理重建。
+- 已通过 UE 5.9 Win64 `WorldCreation`（Runtime）与 `WorldCreationEditor`（Editor）模块编译验证。
+
+---
+
 ## [v1.3.0] - 2026-12-06
 
 本次更新聚焦 **新建筑构件补全（屋顶 + 全形态楼梯）与工程管线 / AI 数据底座升级**，并已通过 UE 5.9 `UnrealEditor` / `UnrealGame Development` / `UnrealGame Shipping` 全目标实机编译验证，100% 保持旧 `.umap` 关卡向后兼容与 `CanContainContent: false` 仓库洁净度。

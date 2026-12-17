@@ -4,6 +4,7 @@
 #include "WorldCreationEditorMode.h"
 #include "WorldCreationArchitectureSolver.h"
 #include "WorldCreationWallActor.h"
+#include "WorldCreationMeshBuilder.h"
 #include "InteractiveToolManager.h"
 #include "BaseBehaviors/ClickDragBehavior.h"
 #include "BaseBehaviors/MouseHoverBehavior.h"
@@ -409,6 +410,7 @@ void UWorldCreationRoofTool::UpdatePreview()
 
 	if (!PreviewRoofActor)
 	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.bAllowDuringConstructionScript = true;
 		SpawnParams.ObjectFlags = RF_Transient;
@@ -430,8 +432,7 @@ void UWorldCreationRoofTool::UpdatePreview()
 				AutoYaw = 90.0f;
 			}
 		}
-		PreviewRoofActor->SetRoofParameters(BuildRoofParamsFromProperties(AutoYaw));
-		PreviewRoofActor->SetBaseVertices(PreviewVerts);
+		PreviewRoofActor->SetRoofGeometry(BuildRoofParamsFromProperties(AutoYaw), PreviewVerts);
 	}
 }
 
@@ -449,15 +450,22 @@ void UWorldCreationRoofTool::SpawnRoofFromVertices(const TArray<FVector>& Verts,
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.bAllowDuringConstructionScript = true;
 	SpawnParams.ObjectFlags = RF_Transactional;
-	AWorldCreationRoofActor* Roof = TargetWorld->SpawnActor<AWorldCreationRoofActor>(
-		AWorldCreationRoofActor::StaticClass(), FTransform(Centroid), SpawnParams);
+	AWorldCreationRoofActor* Roof = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		Roof = TargetWorld->SpawnActor<AWorldCreationRoofActor>(
+			AWorldCreationRoofActor::StaticClass(), FTransform(Centroid), SpawnParams);
+		if (Roof)
+		{
+			Roof->Modify();
+			Roof->SetRoofGeometry(BuildRoofParamsFromProperties(AutoYaw), Verts);
+			Roof->SetActorLabel(FString::Printf(TEXT("Roof_%s"), ParentMode ? *ParentMode->GetActiveFloorDisplayName() : TEXT("1F")));
+		}
+	}
 
 	if (Roof)
 	{
-		Roof->Modify();
-		Roof->SetRoofParameters(BuildRoofParamsFromProperties(AutoYaw));
-		Roof->SetBaseVertices(Verts);
-		Roof->SetActorLabel(FString::Printf(TEXT("Roof_%s"), ParentMode ? *ParentMode->GetActiveFloorDisplayName() : TEXT("1F")));
+		UWorldCreationEditorMode::RebuildBuildActorMesh(Roof);
 		if (ParentMode)
 		{
 			ParentMode->AssignWorldCreationFolder(Roof);

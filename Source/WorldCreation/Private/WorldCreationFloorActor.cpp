@@ -107,6 +107,16 @@ void AWorldCreationFloorActor::SetVertices(const TArray<FVector>& InVertices)
 	RebuildMesh();
 }
 
+void AWorldCreationFloorActor::SetFloorGeometry(const FFloorParameters& InParams, const TArray<FVector>& InVertices)
+{
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		SetFloorParameters(InParams);
+		SetVertices(InVertices);
+	}
+	RebuildMesh();
+}
+
 void AWorldCreationFloorActor::AddVertex(const FVector& Vertex)
 {
 	Vertices.Add(Vertex);
@@ -551,7 +561,7 @@ void AWorldCreationFloorActor::TriangulateWithHoles(TArray<FVector2D>& OutPolyVe
 
 void AWorldCreationFloorActor::RebuildMesh()
 {
-	if (!FloorMesh)
+	if (!FloorMesh || FWorldCreationMeshBuilder::IsRebuildSuppressed())
 	{
 		return;
 	}
@@ -670,23 +680,10 @@ void AWorldCreationFloorActor::RebuildMesh()
 		EmitRingSideWalls(Hole.Vertices, bHoleIsCCW);
 	}
 
-	Builder.ApplyToComponent(FloorMesh, bCreatePhysicsCollision);
+	// Section is uploaded without collision; per-triangle convex prisms are applied in one physics update.
+	Builder.ApplyToComponent(FloorMesh, false);
 
-	FloorMesh->ClearCollisionConvexMeshes();
-	if (bCreatePhysicsCollision)
-	{
-		FloorMesh->bUseComplexAsSimpleCollision = false;
-		for (const TArray<FVector>& Prism : ConvexPrisms)
-		{
-			FloorMesh->AddCollisionConvexMesh(Prism);
-		}
-		FloorMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-		FloorMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
-	}
-	else
-	{
-		FloorMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	}
+	FWorldCreationMeshBuilder::ApplyConvexCollision(FloorMesh, ConvexPrisms, bCreatePhysicsCollision);
 
 	UMaterialInterface* MatToUse = FloorParams.FloorMaterial.Get();
 	if (!MatToUse)

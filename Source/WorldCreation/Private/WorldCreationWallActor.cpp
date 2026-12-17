@@ -352,7 +352,7 @@ void AWorldCreationWallActor::ClearOpenings()
 
 void AWorldCreationWallActor::RebuildMesh()
 {
-	if (!WallProcMesh)
+	if (!WallProcMesh || FWorldCreationMeshBuilder::IsRebuildSuppressed())
 	{
 		return;
 	}
@@ -382,7 +382,14 @@ void AWorldCreationWallActor::FinalizeMeshSections(
 	FWorldCreationMeshBuilder& FillBuilder,
 	const TArray<TArray<FVector>>& ConvexBoxes)
 {
-	WallProcMesh->ClearAllMeshSections();
+	const int32 OldSectionCount = WallProcMesh->GetNumSections();
+	const int32 NewSectionCount = (!OuterBuilder.IsEmpty() ? 1 : 0) + (!InnerBuilder.IsEmpty() ? 1 : 0)
+		+ (!EdgeBuilder.IsEmpty() ? 1 : 0) + (!FrameBuilder.IsEmpty() ? 1 : 0) + (!FillBuilder.IsEmpty() ? 1 : 0);
+	if (NewSectionCount == 0 || OldSectionCount > NewSectionCount)
+	{
+		// Dropping sections needs a full clear so PMC's section array shrinks; otherwise overwrite in place.
+		WallProcMesh->ClearAllMeshSections();
+	}
 
 	UMaterialInterface* DefaultMat = UMaterial::GetDefaultMaterial(EMaterialDomain::MD_Surface);
 	UMaterialInterface* BaseWallMat = WallParams.WallMaterial.Get() ? WallParams.WallMaterial.Get() : DefaultMat;
@@ -392,36 +399,28 @@ void AWorldCreationWallActor::FinalizeMeshSections(
 	UMaterialInterface* LeafMat = WallParams.LeafMaterial.Get() ? WallParams.LeafMaterial.Get() : FrameMat;
 
 	int32 NextSection = 0;
-	auto UploadSection = [&](const FWorldCreationMeshBuilder& Builder, UMaterialInterface* Mat, bool bSectionCollision)
+	auto UploadSection = [&](const FWorldCreationMeshBuilder& Builder, UMaterialInterface* Mat)
 	{
 		if (Builder.IsEmpty()) return;
-		Builder.ApplyToComponent(WallProcMesh, bSectionCollision, NextSection, false);
+		// Sections are uploaded without collision; convex hulls are applied once below.
+		Builder.ApplyToComponent(WallProcMesh, false, NextSection, false);
 		WallProcMesh->SetMaterial(NextSection, Mat);
 		++NextSection;
 	};
 
-	UploadSection(OuterBuilder, OuterMat, bCreatePhysicsCollision);
-	UploadSection(InnerBuilder, InnerMat, bCreatePhysicsCollision);
-	UploadSection(EdgeBuilder, BaseWallMat, bCreatePhysicsCollision);
-	UploadSection(FrameBuilder, FrameMat, false);
-	UploadSection(FillBuilder, LeafMat, false);
+	UploadSection(OuterBuilder, OuterMat);
+	UploadSection(InnerBuilder, InnerMat);
+	UploadSection(EdgeBuilder, BaseWallMat);
+	UploadSection(FrameBuilder, FrameMat);
+	UploadSection(FillBuilder, LeafMat);
 
-	// 配置简洁凸包碰撞（支持物理模拟且门洞可自由通行）
-	WallProcMesh->ClearCollisionConvexMeshes();
-	if (bCreatePhysicsCollision)
+	if (NewSectionCount > 0 && NextSection == 0)
 	{
-		WallProcMesh->bUseComplexAsSimpleCollision = false;
-		for (const TArray<FVector>& Hull : ConvexBoxes)
-		{
-			WallProcMesh->AddCollisionConvexMesh(Hull);
-		}
-		WallProcMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-		WallProcMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
+		WallProcMesh->ClearAllMeshSections();
 	}
-	else
-	{
-		WallProcMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	}
+
+	// 批量配置简单凸包碰撞（单次物理重建，门洞可自由通行）
+	FWorldCreationMeshBuilder::ApplyConvexCollision(WallProcMesh, ConvexBoxes, bCreatePhysicsCollision);
 }
 
 void AWorldCreationWallActor::RebuildStraightMesh()
@@ -1417,21 +1416,40 @@ static bool AreWallEndpointsConnected(const FVector& A, const FVector& B, float 
 	return FVector::Dist2D(A, B) < XYThreshold && FMath::Abs(A.Z - B.Z) < ZThreshold;
 }
 
-void AWorldCreationWallActor::UpdateMiterAngles()
+void AWorldCreationWallActor::GatherAllWalls(UWorld* World, const AWorldCreationWallActor* IgnoreWall, TArray<AWorldCreationWallActor*>& OutWalls)
 {
+	OutWalls.Reset();
+	if (!World)
+	{
+		return;
+	}
+	for (TActorIterator<AWorldCreationWallActor> It(World); It; ++It)
+	{
+		AWorldCreationWallActor* Wall = *It;
+		if (!Wall || Wall == IgnoreWall || !IsValid(Wall) || Wall->HasAnyFlags(RF_Transient))
+		{
+			continue;
+		}
+		OutWalls.Add(Wall);
+	}
+}
+
+void AWorldCreationWallActor::ComputeMiterAnglesAgainstSnapshot(const TArray<AWorldCreationWallActor*>& AllWalls, float& OutStart, float& OutEnd) const
+{
+	OutStart = WallParams.StartMiterAngle;
+	OutEnd = WallParams.EndMiterAngle;
+
 	if (IsCurvedWall())
 	{
-		WallParams.StartMiterAngle = 0.0f;
-		WallParams.EndMiterAngle = 0.0f;
+		OutStart = 0.0f;
+		OutEnd = 0.0f;
 		return;
 	}
-
-	if (!GetWorld() || !WallParams.bAutoMiter)
+	if (!WallParams.bAutoMiter)
 	{
 		return;
 	}
 
-	UWorld* World = GetWorld();
 	const float Threshold = WallParams.Thickness * 1.5f;
 	const FVector MyStart = WallParams.StartPoint;
 	const FVector MyEnd = WallParams.EndPoint;
@@ -1446,9 +1464,8 @@ void AWorldCreationWallActor::UpdateMiterAngles()
 	int32 StartConnCount = 0;
 	int32 EndConnCount = 0;
 
-	for (TActorIterator<AWorldCreationWallActor> It(World); It; ++It)
+	for (AWorldCreationWallActor* OtherWall : AllWalls)
 	{
-		AWorldCreationWallActor* OtherWall = *It;
 		if (!OtherWall || OtherWall == this || !IsValid(OtherWall) || OtherWall->HasAnyFlags(RF_Transient))
 		{
 			continue;
@@ -1513,8 +1530,44 @@ void AWorldCreationWallActor::UpdateMiterAngles()
 	}
 
 	// 仅标准两墙转角（L 型）使用斜切；T 字/十字路口（>=2 面邻墙汇交）使用 0° 平齐对接避免尖角穿模
-	WallParams.StartMiterAngle = (StartConnCount == 1) ? StartMiter : 0.0f;
-	WallParams.EndMiterAngle = (EndConnCount == 1) ? EndMiter : 0.0f;
+	OutStart = (StartConnCount == 1) ? StartMiter : 0.0f;
+	OutEnd = (EndConnCount == 1) ? EndMiter : 0.0f;
+}
+
+bool AWorldCreationWallActor::RefreshMiterAnglesFromSnapshot(const TArray<AWorldCreationWallActor*>& AllWalls)
+{
+	float NewStart = WallParams.StartMiterAngle;
+	float NewEnd = WallParams.EndMiterAngle;
+	ComputeMiterAnglesAgainstSnapshot(AllWalls, NewStart, NewEnd);
+
+	const bool bChanged = !FMath::IsNearlyEqual(WallParams.StartMiterAngle, NewStart, 0.01f)
+		|| !FMath::IsNearlyEqual(WallParams.EndMiterAngle, NewEnd, 0.01f);
+	if (bChanged)
+	{
+#if WITH_EDITOR
+		Modify();
+#endif
+		WallParams.StartMiterAngle = NewStart;
+		WallParams.EndMiterAngle = NewEnd;
+	}
+	return bChanged;
+}
+
+void AWorldCreationWallActor::UpdateMiterAngles()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		if (IsCurvedWall())
+		{
+			WallParams.StartMiterAngle = 0.0f;
+			WallParams.EndMiterAngle = 0.0f;
+		}
+		return;
+	}
+	TArray<AWorldCreationWallActor*> AllWalls;
+	GatherAllWalls(World, nullptr, AllWalls);
+	RefreshMiterAnglesFromSnapshot(AllWalls);
 }
 
 void AWorldCreationWallActor::UpdateWallAndNeighbors(AWorldCreationWallActor* TargetWall, UWorld* World)
@@ -1523,39 +1576,89 @@ void AWorldCreationWallActor::UpdateWallAndNeighbors(AWorldCreationWallActor* Ta
 	{
 		return;
 	}
+	TArray<AWorldCreationWallActor*> Targets;
+	Targets.Add(TargetWall);
+	UpdateWallsAndNeighborsBatch(Targets, World);
+}
 
-	const float Threshold = TargetWall->GetWallParameters().Thickness * 1.5f;
-	const FVector TargetStart = TargetWall->WallParams.StartPoint;
-	const FVector TargetEnd = TargetWall->WallParams.EndPoint;
-
-	TargetWall->UpdateMiterAngles();
-	TargetWall->RebuildMesh();
-
-	for (TActorIterator<AWorldCreationWallActor> It(World); It; ++It)
+void AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(const TArray<AWorldCreationWallActor*>& TargetWalls, UWorld* World)
+{
+	if (!World || TargetWalls.Num() == 0)
 	{
-		AWorldCreationWallActor* OtherWall = *It;
-		if (!OtherWall || OtherWall == TargetWall || !IsValid(OtherWall) || OtherWall->HasAnyFlags(RF_Transient))
+		return;
+	}
+
+	TArray<AWorldCreationWallActor*> ValidTargets;
+	ValidTargets.Reserve(TargetWalls.Num());
+	TSet<AWorldCreationWallActor*> TargetSet;
+	TargetSet.Reserve(TargetWalls.Num());
+	for (AWorldCreationWallActor* W : TargetWalls)
+	{
+		if (W && IsValid(W) && !W->HasAnyFlags(RF_Transient) && !TargetSet.Contains(W))
+		{
+			TargetSet.Add(W);
+			ValidTargets.Add(W);
+		}
+	}
+	if (ValidTargets.Num() == 0)
+	{
+		return;
+	}
+
+	// Single world snapshot for all target/neighbor miter updates (old code rescanned the world per wall and per neighbor).
+	TArray<AWorldCreationWallActor*> AllWalls;
+	GatherAllWalls(World, nullptr, AllWalls);
+
+	TArray<FVector> TargetStarts;
+	TArray<FVector> TargetEnds;
+	TArray<float> TargetThresholds;
+	TargetStarts.Reserve(ValidTargets.Num());
+	TargetEnds.Reserve(ValidTargets.Num());
+	TargetThresholds.Reserve(ValidTargets.Num());
+
+	// 1. 目标墙：刷新斜切并完整重建（同时用于恢复拖拽期间延后的碰撞）
+	for (AWorldCreationWallActor* Target : ValidTargets)
+	{
+		Target->RefreshMiterAnglesFromSnapshot(AllWalls);
+		Target->RebuildMesh();
+		TargetStarts.Add(Target->WallParams.StartPoint);
+		TargetEnds.Add(Target->WallParams.EndPoint);
+		TargetThresholds.Add(Target->WallParams.Thickness * 1.5f);
+	}
+
+	// 2. 邻墙：仅斜切角实际变化时才 Modify + 重建，避免无意义的事务快照与网格/碰撞重建
+	for (AWorldCreationWallActor* OtherWall : AllWalls)
+	{
+		if (!OtherWall || !IsValid(OtherWall) || OtherWall->HasAnyFlags(RF_Transient) || TargetSet.Contains(OtherWall))
 		{
 			continue;
 		}
 
 		const FWallParameters& OtherParams = OtherWall->GetWallParameters();
-		if (OtherParams.FloorLevel != TargetWall->WallParams.FloorLevel)
+		bool bAdjacent = false;
+		for (int32 i = 0; i < ValidTargets.Num(); ++i)
+		{
+			if (OtherParams.FloorLevel != ValidTargets[i]->WallParams.FloorLevel)
+			{
+				continue;
+			}
+			const float Threshold = TargetThresholds[i];
+			if (AreWallEndpointsConnected(TargetStarts[i], OtherParams.StartPoint, Threshold) ||
+				AreWallEndpointsConnected(TargetStarts[i], OtherParams.EndPoint, Threshold) ||
+				AreWallEndpointsConnected(TargetEnds[i], OtherParams.StartPoint, Threshold) ||
+				AreWallEndpointsConnected(TargetEnds[i], OtherParams.EndPoint, Threshold))
+			{
+				bAdjacent = true;
+				break;
+			}
+		}
+		if (!bAdjacent)
 		{
 			continue;
 		}
-		const FVector OtherStart = OtherParams.StartPoint;
-		const FVector OtherEnd = OtherParams.EndPoint;
 
-		if (AreWallEndpointsConnected(TargetStart, OtherStart, Threshold) ||
-			AreWallEndpointsConnected(TargetStart, OtherEnd, Threshold) ||
-			AreWallEndpointsConnected(TargetEnd, OtherStart, Threshold) ||
-			AreWallEndpointsConnected(TargetEnd, OtherEnd, Threshold))
+		if (OtherWall->RefreshMiterAnglesFromSnapshot(AllWalls))
 		{
-#if WITH_EDITOR
-			OtherWall->Modify();
-#endif
-			OtherWall->UpdateMiterAngles();
 			OtherWall->RebuildMesh();
 		}
 	}
@@ -1568,11 +1671,13 @@ void AWorldCreationWallActor::UpdateNeighborsForRemovedWall(const FWallParameter
 		return;
 	}
 
+	TArray<AWorldCreationWallActor*> AllWalls;
+	GatherAllWalls(World, IgnoreWall, AllWalls);
+
 	const float Threshold = RemovedParams.Thickness * 1.5f;
-	for (TActorIterator<AWorldCreationWallActor> It(World); It; ++It)
+	for (AWorldCreationWallActor* OtherWall : AllWalls)
 	{
-		AWorldCreationWallActor* OtherWall = *It;
-		if (!OtherWall || OtherWall == IgnoreWall || !IsValid(OtherWall) || OtherWall->HasAnyFlags(RF_Transient))
+		if (!OtherWall || !IsValid(OtherWall) || OtherWall->HasAnyFlags(RF_Transient))
 		{
 			continue;
 		}
@@ -1590,11 +1695,10 @@ void AWorldCreationWallActor::UpdateNeighborsForRemovedWall(const FWallParameter
 			AreWallEndpointsConnected(RemovedParams.EndPoint, OtherStart, Threshold) ||
 			AreWallEndpointsConnected(RemovedParams.EndPoint, OtherEnd, Threshold))
 		{
-#if WITH_EDITOR
-			OtherWall->Modify();
-#endif
-			OtherWall->UpdateMiterAngles();
-			OtherWall->RebuildMesh();
+			if (OtherWall->RefreshMiterAnglesFromSnapshot(AllWalls))
+			{
+				OtherWall->RebuildMesh();
+			}
 		}
 	}
 }

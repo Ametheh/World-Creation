@@ -108,7 +108,7 @@ void AWorldCreationRampActor::SyncParametersFromActorTransform()
 
 void AWorldCreationRampActor::RebuildMesh()
 {
-	if (!RampMesh)
+	if (!RampMesh || FWorldCreationMeshBuilder::IsRebuildSuppressed())
 	{
 		return;
 	}
@@ -211,13 +211,12 @@ void AWorldCreationRampActor::RebuildMesh()
 			FVector2D(0.0f, ZS * UVScale));
 	}
 
-	Builder.ApplyToComponent(RampMesh, bCreatePhysicsCollision);
+	Builder.ApplyToComponent(RampMesh, false);
 
-	// 精确凸包碰撞
-	RampMesh->ClearCollisionConvexMeshes();
+	// 精确凸包碰撞（批量提交，单次物理重建）
+	TArray<TArray<FVector>> Hulls;
 	if (bCreatePhysicsCollision)
 	{
-		RampMesh->bUseComplexAsSimpleCollision = false;
 		TArray<FVector> Hull;
 		Hull.Reserve(8);
 		Hull.Add(FVector(-HalfRun, -HalfW, ZBot));
@@ -234,14 +233,9 @@ void AWorldCreationRampActor::RebuildMesh()
 			Hull.Add(FVector(HalfRun, -HalfW, ZE));
 			Hull.Add(FVector(HalfRun,  HalfW, ZE));
 		}
-		RampMesh->AddCollisionConvexMesh(Hull);
-		RampMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-		RampMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
+		Hulls.Add(MoveTemp(Hull));
 	}
-	else
-	{
-		RampMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	}
+	FWorldCreationMeshBuilder::ApplyConvexCollision(RampMesh, Hulls, bCreatePhysicsCollision);
 
 	UMaterialInterface* MatToUse = RampParams.RampMaterial.Get();
 	if (!MatToUse)

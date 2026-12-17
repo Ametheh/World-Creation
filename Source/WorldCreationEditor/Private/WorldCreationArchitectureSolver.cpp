@@ -6,6 +6,8 @@
 #include "WorldCreationRampActor.h"
 #include "WorldCreationRailingActor.h"
 #include "WorldCreationRoofActor.h"
+#include "WorldCreationEditorMode.h"
+#include "WorldCreationMeshBuilder.h"
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -353,21 +355,29 @@ TArray<AWorldCreationFloorActor*> FWorldCreationArchitectureSolver::GenerateSlab
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		SpawnParams.ObjectFlags = RF_Transactional;
 
-		if (AWorldCreationFloorActor* NewSlab = World->SpawnActor<AWorldCreationFloorActor>(
-			AWorldCreationFloorActor::StaticClass(), FTransform(Centroid), SpawnParams))
+		AWorldCreationFloorActor* NewSlab = nullptr;
 		{
-			NewSlab->Modify();
-			FFloorParameters Params;
-			Params.Thickness = SafeThickness;
-			Params.Height = TargetTopZ;
-			Params.FloorMaterial = SlabMaterial;
-			Params.FloorLevel = FloorLevel;
-			NewSlab->SetFloorParameters(Params);
-			NewSlab->SetVertices(RoomVerts);
-			NewSlab->SetActorLabel(FString::Printf(TEXT("%s_%dF_%d"),
-				bIsCeiling ? TEXT("Ceiling") : TEXT("RoomFloor"),
-				FloorLevel >= 0 ? (FloorLevel + 1) : FloorLevel,
-				Spawned.Num() + 1));
+			const FWorldCreationRebuildSuppressor SuppressRebuild;
+			NewSlab = World->SpawnActor<AWorldCreationFloorActor>(
+				AWorldCreationFloorActor::StaticClass(), FTransform(Centroid), SpawnParams);
+			if (NewSlab)
+			{
+				NewSlab->Modify();
+				FFloorParameters Params;
+				Params.Thickness = SafeThickness;
+				Params.Height = TargetTopZ;
+				Params.FloorMaterial = SlabMaterial;
+				Params.FloorLevel = FloorLevel;
+				NewSlab->SetFloorGeometry(Params, RoomVerts);
+				NewSlab->SetActorLabel(FString::Printf(TEXT("%s_%dF_%d"),
+					bIsCeiling ? TEXT("Ceiling") : TEXT("RoomFloor"),
+					FloorLevel >= 0 ? (FloorLevel + 1) : FloorLevel,
+					Spawned.Num() + 1));
+			}
+		}
+		if (NewSlab)
+		{
+			UWorldCreationEditorMode::RebuildBuildActorMesh(NewSlab);
 			Spawned.Add(NewSlab);
 		}
 	}
@@ -509,37 +519,40 @@ bool FWorldCreationArchitectureSolver::SplitWallAtPoint(
 	Params2.StartMiterAngle = 0.0f;
 	Params2.EndMiterAngle = 0.0f;
 
-	OutFirstHalf = World->SpawnActor<AWorldCreationWallActor>(ExactSplit, FRotator::ZeroRotator, SpawnParams);
-	OutSecondHalf = World->SpawnActor<AWorldCreationWallActor>(ExactSplit, FRotator::ZeroRotator, SpawnParams);
-
-	if (!OutFirstHalf || !OutSecondHalf)
 	{
-		if (OutFirstHalf) World->EditorDestroyActor(OutFirstHalf, true);
-		if (OutSecondHalf) World->EditorDestroyActor(OutSecondHalf, true);
-		OutFirstHalf = nullptr;
-		OutSecondHalf = nullptr;
-		return false;
-	}
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		OutFirstHalf = World->SpawnActor<AWorldCreationWallActor>(ExactSplit, FRotator::ZeroRotator, SpawnParams);
+		OutSecondHalf = World->SpawnActor<AWorldCreationWallActor>(ExactSplit, FRotator::ZeroRotator, SpawnParams);
 
-	OutFirstHalf->Modify();
-	OutSecondHalf->Modify();
-	OutFirstHalf->SetWallParameters(Params1);
-	OutSecondHalf->SetWallParameters(Params2);
-	OutFirstHalf->SetActorLabel(OrigLabel + TEXT("_A"));
-	OutSecondHalf->SetActorLabel(OrigLabel + TEXT("_B"));
-
-	// 按沿墙距离自动迁移原有门洞
-	for (const FWallOpening& Op : OrigOpenings)
-	{
-		if (Op.Position < SplitDist)
+		if (!OutFirstHalf || !OutSecondHalf)
 		{
-			OutFirstHalf->AddOpening(Op);
+			if (OutFirstHalf) World->EditorDestroyActor(OutFirstHalf, true);
+			if (OutSecondHalf) World->EditorDestroyActor(OutSecondHalf, true);
+			OutFirstHalf = nullptr;
+			OutSecondHalf = nullptr;
+			return false;
 		}
-		else
+
+		OutFirstHalf->Modify();
+		OutSecondHalf->Modify();
+		OutFirstHalf->SetWallParameters(Params1);
+		OutSecondHalf->SetWallParameters(Params2);
+		OutFirstHalf->SetActorLabel(OrigLabel + TEXT("_A"));
+		OutSecondHalf->SetActorLabel(OrigLabel + TEXT("_B"));
+
+		// 按沿墙距离自动迁移原有门洞
+		for (const FWallOpening& Op : OrigOpenings)
 		{
-			FWallOpening Shifted = Op;
-			Shifted.Position -= SplitDist;
-			OutSecondHalf->AddOpening(Shifted);
+			if (Op.Position < SplitDist)
+			{
+				OutFirstHalf->AddOpening(Op);
+			}
+			else
+			{
+				FWallOpening Shifted = Op;
+				Shifted.Position -= SplitDist;
+				OutSecondHalf->AddOpening(Shifted);
+			}
 		}
 	}
 
@@ -547,8 +560,10 @@ bool FWorldCreationArchitectureSolver::SplitWallAtPoint(
 	TargetWall->Modify();
 	World->EditorDestroyActor(TargetWall, true);
 
-	AWorldCreationWallActor::UpdateWallAndNeighbors(OutFirstHalf, World);
-	AWorldCreationWallActor::UpdateWallAndNeighbors(OutSecondHalf, World);
+	TArray<AWorldCreationWallActor*> Halves;
+	Halves.Add(OutFirstHalf);
+	Halves.Add(OutSecondHalf);
+	AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(Halves, World);
 	return true;
 }
 
@@ -717,21 +732,29 @@ TArray<AWorldCreationWallActor*> FWorldCreationArchitectureSolver::SpawnWallWith
 		FVector Center = (SegParams.StartPoint + SegParams.EndPoint) * 0.5f;
 		Center.Z = SegParams.StartPoint.Z + SegParams.Height * 0.5f;
 
-		if (AWorldCreationWallActor* SegWall = World->SpawnActor<AWorldCreationWallActor>(Center, FRotator::ZeroRotator, SpawnParams))
+		AWorldCreationWallActor* SegWall = nullptr;
 		{
-			SegWall->Modify();
-			SegWall->SetWallParameters(SegParams);
-			SegWall->SetActorLabel(CleanTs.Num() > 2
-				? FString::Printf(TEXT("%s_%d"), *LabelPrefix, i + 1)
-				: LabelPrefix);
+			const FWorldCreationRebuildSuppressor SuppressRebuild;
+			SegWall = World->SpawnActor<AWorldCreationWallActor>(Center, FRotator::ZeroRotator, SpawnParams);
+			if (SegWall)
+			{
+				SegWall->Modify();
+				SegWall->SetWallParameters(SegParams);
+				SegWall->SetActorLabel(CleanTs.Num() > 2
+					? FString::Printf(TEXT("%s_%d"), *LabelPrefix, i + 1)
+					: LabelPrefix);
+			}
+		}
+		if (SegWall)
+		{
 			ResultWalls.Add(SegWall);
 		}
 	}
 
-	// 更新所有新墙段及其邻居斜切
-	for (AWorldCreationWallActor* SegWall : ResultWalls)
+	// 更新所有新墙段及其邻居斜切（统一快照一次更新，并完成延迟的首次网格重建）
+	if (ResultWalls.Num() > 0)
 	{
-		AWorldCreationWallActor::UpdateWallAndNeighbors(SegWall, World);
+		AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(ResultWalls, World);
 	}
 
 	return ResultWalls;
@@ -945,12 +968,21 @@ TArray<AWorldCreationRailingActor*> FWorldCreationArchitectureSolver::GenerateRa
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 			SpawnParams.ObjectFlags = RF_Transactional;
-			if (AWorldCreationRailingActor* Railing = World->SpawnActor<AWorldCreationRailingActor>(
-				AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams))
+			AWorldCreationRailingActor* Railing = nullptr;
 			{
-				Railing->Modify();
-				Railing->SetRailingParameters(RP);
-				Railing->SetActorLabel(FString::Printf(TEXT("Railing_%s_%d"), *StairOrRampActor->GetActorLabel(), i + 1));
+				const FWorldCreationRebuildSuppressor SuppressRebuild;
+				Railing = World->SpawnActor<AWorldCreationRailingActor>(
+					AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+				if (Railing)
+				{
+					Railing->Modify();
+					Railing->SetRailingParameters(RP);
+					Railing->SetActorLabel(FString::Printf(TEXT("Railing_%s_%d"), *StairOrRampActor->GetActorLabel(), i + 1));
+				}
+			}
+			if (Railing)
+			{
+				UWorldCreationEditorMode::RebuildBuildActorMesh(Railing);
 				Result.Add(Railing);
 			}
 		}
@@ -992,12 +1024,21 @@ TArray<AWorldCreationRailingActor*> FWorldCreationArchitectureSolver::GenerateRa
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		SpawnParams.ObjectFlags = RF_Transactional;
-		if (AWorldCreationRailingActor* Railing = World->SpawnActor<AWorldCreationRailingActor>(
-			AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams))
+		AWorldCreationRailingActor* Railing = nullptr;
 		{
-			Railing->Modify();
-			Railing->SetRailingParameters(RP);
-			Railing->SetActorLabel(FString::Printf(TEXT("Railing_%s_%s"), *StairOrRampActor->GetActorLabel(), SideNames[s]));
+			const FWorldCreationRebuildSuppressor SuppressRebuild;
+			Railing = World->SpawnActor<AWorldCreationRailingActor>(
+				AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+			if (Railing)
+			{
+				Railing->Modify();
+				Railing->SetRailingParameters(RP);
+				Railing->SetActorLabel(FString::Printf(TEXT("Railing_%s_%s"), *StairOrRampActor->GetActorLabel(), SideNames[s]));
+			}
+		}
+		if (Railing)
+		{
+			UWorldCreationEditorMode::RebuildBuildActorMesh(Railing);
 			Result.Add(Railing);
 		}
 	}
@@ -1128,13 +1169,22 @@ TArray<AWorldCreationRailingActor*> FWorldCreationArchitectureSolver::GenerateRa
 
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			if (AWorldCreationRailingActor* Railing = World->SpawnActor<AWorldCreationRailingActor>(
-				AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams))
+			AWorldCreationRailingActor* Railing = nullptr;
 			{
-				Railing->Modify();
-				Railing->SetRailingParameters(RP);
-				EdgeCounter++;
-				Railing->SetActorLabel(FString::Printf(TEXT("Railing_%s_%d"), *FloorActor->GetActorLabel(), EdgeCounter));
+				const FWorldCreationRebuildSuppressor SuppressRebuild;
+				Railing = World->SpawnActor<AWorldCreationRailingActor>(
+					AWorldCreationRailingActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+				if (Railing)
+				{
+					Railing->Modify();
+					Railing->SetRailingParameters(RP);
+					EdgeCounter++;
+					Railing->SetActorLabel(FString::Printf(TEXT("Railing_%s_%d"), *FloorActor->GetActorLabel(), EdgeCounter));
+				}
+			}
+			if (Railing)
+			{
+				UWorldCreationEditorMode::RebuildBuildActorMesh(Railing);
 				Result.Add(Railing);
 			}
 		}
@@ -1236,17 +1286,25 @@ TArray<AWorldCreationRoofActor*> FWorldCreationArchitectureSolver::GenerateRoofs
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		SpawnParams.ObjectFlags = RF_Transactional;
-		if (AWorldCreationRoofActor* Roof = World->SpawnActor<AWorldCreationRoofActor>(
-			AWorldCreationRoofActor::StaticClass(), FTransform(Centroid), SpawnParams))
+		AWorldCreationRoofActor* Roof = nullptr;
 		{
-			Roof->Modify();
-			FRoofParameters RP = TemplateParams;
-			RP.BaseZ = RoofBaseZ;
-			RP.OrientationYaw = AutoYaw;
-			RP.FloorLevel = FloorLevel;
-			Roof->SetRoofParameters(RP);
-			Roof->SetBaseVertices(Verts);
-			Roof->SetActorLabel(FString::Printf(TEXT("Roof_Auto_%d"), i + 1));
+			const FWorldCreationRebuildSuppressor SuppressRebuild;
+			Roof = World->SpawnActor<AWorldCreationRoofActor>(
+				AWorldCreationRoofActor::StaticClass(), FTransform(Centroid), SpawnParams);
+			if (Roof)
+			{
+				Roof->Modify();
+				FRoofParameters RP = TemplateParams;
+				RP.BaseZ = RoofBaseZ;
+				RP.OrientationYaw = AutoYaw;
+				RP.FloorLevel = FloorLevel;
+				Roof->SetRoofGeometry(RP, Verts);
+				Roof->SetActorLabel(FString::Printf(TEXT("Roof_Auto_%d"), i + 1));
+			}
+		}
+		if (Roof)
+		{
+			UWorldCreationEditorMode::RebuildBuildActorMesh(Roof);
 			Spawned.Add(Roof);
 
 			if (bAutoFitWalls)

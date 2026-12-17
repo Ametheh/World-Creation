@@ -2,6 +2,7 @@
 
 #include "WorldCreationBlockTool.h"
 #include "WorldCreationEditorMode.h"
+#include "WorldCreationMeshBuilder.h"
 #include "WorldCreationWallActor.h"
 #include "WorldCreationFloorActor.h"
 #include "InteractiveToolManager.h"
@@ -412,16 +413,24 @@ void UWorldCreationBlockTool::SpawnBlock(const FBlockParameters& Params)
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-	AWorldCreationBlockActor* NewBlock = TargetWorld->SpawnActor<AWorldCreationBlockActor>(
-		AWorldCreationBlockActor::StaticClass(),
-		FVector::ZeroVector,
-		FRotator::ZeroRotator,
-		SpawnParams);
+	AWorldCreationBlockActor* NewBlock = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		NewBlock = TargetWorld->SpawnActor<AWorldCreationBlockActor>(
+			AWorldCreationBlockActor::StaticClass(),
+			FVector::ZeroVector,
+			FRotator::ZeroRotator,
+			SpawnParams);
+		if (NewBlock)
+		{
+			NewBlock->Modify();
+			NewBlock->SetBlockParameters(Params);
+		}
+	}
 
 	if (NewBlock)
 	{
-		NewBlock->Modify();
-		NewBlock->SetBlockParameters(Params);
+		UWorldCreationEditorMode::RebuildBuildActorMesh(NewBlock);
 
 		FString Prefix = TEXT("Column");
 		if (Params.Shape == EWorldCreationBlockShape::RoundColumn) Prefix = TEXT("RoundColumn");

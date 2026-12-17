@@ -4,6 +4,7 @@
 #include "WorldCreationEditorMode.h"
 #include "WorldCreationArchitectureSolver.h"
 #include "WorldCreationWallActor.h"
+#include "WorldCreationMeshBuilder.h"
 #include "InteractiveToolManager.h"
 #include "BaseBehaviors/ClickDragBehavior.h"
 #include "BaseBehaviors/MouseHoverBehavior.h"
@@ -314,6 +315,7 @@ void UWorldCreationFloorTool::UpdatePreview()
 
 	if (!PreviewFloorActor)
 	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.bAllowDuringConstructionScript = true;
 		SpawnParams.ObjectFlags = RF_Transient;
@@ -329,12 +331,11 @@ void UWorldCreationFloorTool::UpdatePreview()
 	FloorParams.Thickness = (float)Properties->FloorThickness;
 	FloorParams.Height = (float)Properties->FloorHeight;
 	FloorParams.FloorMaterial = Properties->FloorMaterial;
-	PreviewFloorActor->SetFloorParameters(FloorParams);
 
 	TArray<FVector> PreviewVerts = CurrentVertices;
 	if (bHasHoverPoint && CurrentVertices.Num() >= 2)
 		PreviewVerts.Add(HoverPoint);
-	PreviewFloorActor->SetVertices(PreviewVerts);
+	PreviewFloorActor->SetFloorGeometry(FloorParams, PreviewVerts);
 }
 
 void UWorldCreationFloorTool::UpdateStatusText()
@@ -438,23 +439,31 @@ void UWorldCreationFloorTool::SpawnFloorActor()
 	Centroid /= static_cast<float>(CurrentVertices.Num());
 	Centroid.Z = static_cast<float>(Properties->FloorHeight);
 
+	FFloorParameters FloorParams;
+	FloorParams.Thickness = static_cast<float>(Properties->FloorThickness);
+	FloorParams.Height = static_cast<float>(Properties->FloorHeight);
+	FloorParams.FloorMaterial = Properties->FloorMaterial;
+	FloorParams.FloorLevel = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.bAllowDuringConstructionScript = true;
 	SpawnParams.ObjectFlags = RF_Transactional;
-	AWorldCreationFloorActor* FloorActor = TargetWorld->SpawnActor<AWorldCreationFloorActor>(
-		AWorldCreationFloorActor::StaticClass(), FTransform(Centroid), SpawnParams);
 
+	AWorldCreationFloorActor* FloorActor = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		FloorActor = TargetWorld->SpawnActor<AWorldCreationFloorActor>(
+			AWorldCreationFloorActor::StaticClass(), FTransform(Centroid), SpawnParams);
+		if (FloorActor)
+		{
+			FloorActor->Modify();
+			FloorActor->SetFloorGeometry(FloorParams, CurrentVertices);
+			FloorActor->SetActorLabel(FString::Printf(TEXT("Floor_%d"), SpawnedFloors.Num()));
+		}
+	}
 	if (FloorActor)
 	{
-		FloorActor->Modify();
-		FFloorParameters FloorParams;
-		FloorParams.Thickness = static_cast<float>(Properties->FloorThickness);
-		FloorParams.Height = static_cast<float>(Properties->FloorHeight);
-		FloorParams.FloorMaterial = Properties->FloorMaterial;
-		FloorParams.FloorLevel = ParentMode ? ParentMode->ActiveFloorLevel : 0;
-		FloorActor->SetFloorParameters(FloorParams);
-		FloorActor->SetVertices(CurrentVertices);
-		FloorActor->SetActorLabel(FString::Printf(TEXT("Floor_%d"), SpawnedFloors.Num()));
+		UWorldCreationEditorMode::RebuildBuildActorMesh(FloorActor);
 		if (ParentMode) ParentMode->AssignWorldCreationFolder(FloorActor);
 		SpawnedFloors.Add(FloorActor);
 	}

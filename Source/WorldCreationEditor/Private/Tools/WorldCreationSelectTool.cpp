@@ -9,6 +9,7 @@
 #include "WorldCreationBlockActor.h"
 #include "WorldCreationRailingActor.h"
 #include "WorldCreationRoofActor.h"
+#include "WorldCreationMeshBuilder.h"
 #include "WorldCreationMeshBaker.h"
 #include "WorldCreationArchitectureSolver.h"
 #include "WorldCreationSubsystem.h"
@@ -18,6 +19,7 @@
 #include "ToolBuilderUtil.h"
 #include "BaseBehaviors/ClickDragBehavior.h"
 #include "BaseBehaviors/MouseHoverBehavior.h"
+#include "BaseBehaviors/MouseWheelBehavior.h"
 #include "BaseGizmos/CombinedTransformGizmo.h"
 #include "BaseGizmos/TransformProxy.h"
 #include "BaseGizmos/TransformGizmoUtil.h"
@@ -103,6 +105,15 @@ void UWorldCreationSelectTool::Setup()
 	ClickDragBehavior->Initialize(this);
 	AddInputBehavior(ClickDragBehavior);
 
+	// 修饰键 + 滚轮：Ctrl 调整选中墙体厚度/楼梯宽度，Shift 调整高度（固定步长 10 cm）
+	UMouseWheelInputBehavior* WheelBehavior = NewObject<UMouseWheelInputBehavior>();
+	WheelBehavior->Initialize(this);
+	WheelBehavior->ModifierCheckFunc = [](const FInputDeviceState& InputState)
+	{
+		return InputState.bCtrlKeyDown || InputState.bShiftKeyDown;
+	};
+	AddInputBehavior(WheelBehavior);
+
 	ULocalMouseHoverBehavior* HoverBehavior = NewObject<ULocalMouseHoverBehavior>();
 	HoverBehavior->Initialize();
 	HoverBehavior->BeginHitTestFunc = [this](const FInputDeviceRay& PressPos) -> FInputRayHit
@@ -158,14 +169,11 @@ void UWorldCreationSelectTool::Setup()
 
 			if (Properties->bShowAnchors && HoveredFloorVertexIndex == INDEX_NONE && HoveredFloorEdgeIndex == INDEX_NONE)
 			{
-				for (const FVector& AP : PersistentAnchors)
+				FVector MatchedAnchor;
+				if (FindAnchorNear(HitPos, static_cast<float>(Properties->CloseThreshold), MatchedAnchor))
 				{
-					if (FVector::Dist(HitPos, AP) < Properties->CloseThreshold)
-					{
-						HighlightedAnchor = AP;
-						bHasHighlightedAnchor = true;
-						break;
-					}
+					HighlightedAnchor = MatchedAnchor;
+					bHasHighlightedAnchor = true;
 				}
 			}
 
@@ -265,6 +273,42 @@ void UWorldCreationSelectTool::EndActiveDragTransactions(bool bCancel)
 	bIsDraggingAnchor = false;
 	bIsDraggingFloorVertex = false;
 	bIsDraggingOpening = false;
+	FlushDeferredCollision(true);
+}
+
+void UWorldCreationSelectTool::BeginCollisionDefer(AActor* Actor)
+{
+	if (!bCollisionDeferred)
+	{
+		FWorldCreationMeshBuilder::SetCollisionDeferred(true);
+		bCollisionDeferred = true;
+		CollisionDeferredActors.Reset();
+	}
+	if (Actor && IsValid(Actor))
+	{
+		CollisionDeferredActors.AddUnique(Actor);
+	}
+}
+
+void UWorldCreationSelectTool::FlushDeferredCollision(bool bRebuildAffected)
+{
+	if (!bCollisionDeferred)
+	{
+		return;
+	}
+	bCollisionDeferred = false;
+	FWorldCreationMeshBuilder::SetCollisionDeferred(false);
+
+	TArray<TWeakObjectPtr<AActor>> Actors = MoveTemp(CollisionDeferredActors);
+	CollisionDeferredActors.Reset();
+	if (!bRebuildAffected)
+	{
+		return;
+	}
+	for (const TWeakObjectPtr<AActor>& ActorPtr : Actors)
+	{
+		UWorldCreationEditorMode::RebuildBuildActorMesh(ActorPtr.Get());
+	}
 }
 
 void UWorldCreationSelectTool::OnPostUndoRedo()
@@ -327,11 +371,14 @@ void UWorldCreationSelectTool::OnBeginGizmoTransformEdit(UTransformProxy* Proxy)
 		ActiveGizmoTransactionIndex = GEditor->BeginTransaction(LOCTEXT("GizmoMoveActor", "变换建筑构件"));
 	}
 	SelectedActor->Modify();
+	BeginCollisionDefer(SelectedActor);
 }
 
 void UWorldCreationSelectTool::OnGizmoTransformChanged(UTransformProxy* Proxy, FTransform Transform)
 {
 	if (!SelectedActor || !IsValid(SelectedActor)) return;
+	// 锚点/顶点/门洞拖拽期间会同步 TransformProxy 以更新 Gizmo 位置，不应回写参数打断当前拖拽
+	if (bIsDraggingAnchor || bIsDraggingFloorVertex || bIsDraggingOpening) return;
 
 	SelectedActor->Modify();
 	SelectedActor->SetActorTransform(Transform);
@@ -366,17 +413,32 @@ void UWorldCreationSelectTool::OnGizmoTransformChanged(UTransformProxy* Proxy, F
 	}
 
 	SyncParamsFromSelectedActor();
-	RefreshAnchors();
 }
 
 void UWorldCreationSelectTool::OnEndGizmoTransformEdit(UTransformProxy* Proxy)
 {
+	TArray<AWorldCreationWallActor*> WallTargets;
 	if (AWorldCreationWallActor* Wall = Cast<AWorldCreationWallActor>(SelectedActor))
+	{
+		WallTargets.Add(Wall);
+	}
+
+	// 结束碰撞延后状态，再完整重建受影响的构件（恢复碰撞 + 刷新斜切）
+	FlushDeferredCollision(false);
+	if (WallTargets.Num() > 0)
 	{
 		if (TargetWorld)
 		{
-			AWorldCreationWallActor::UpdateWallAndNeighbors(Wall, TargetWorld);
+			AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(WallTargets, TargetWorld);
 		}
+		else
+		{
+			WallTargets[0]->RebuildMesh();
+		}
+	}
+	else if (SelectedActor && IsValid(SelectedActor))
+	{
+		UWorldCreationEditorMode::RebuildBuildActorMesh(SelectedActor);
 	}
 
 	if (GEditor && ActiveGizmoTransactionIndex != INDEX_NONE)
@@ -411,48 +473,118 @@ void UWorldCreationSelectTool::DestroyTransformGizmo()
 
 void UWorldCreationSelectTool::RefreshAnchors()
 {
-	PersistentAnchors.Empty();
-	if (TargetWorld && TargetWorld->PersistentLevel)
+	PersistentAnchors.Reset();
+	if (!TargetWorld || !TargetWorld->PersistentLevel)
 	{
-		for (AActor* Actor : TargetWorld->PersistentLevel->Actors)
+		return;
+	}
+
+	// TSet 去重避免 AddUnique 的 O(V²) 比较
+	TSet<FVector> SeenAnchors;
+	auto AddAnchor = [this, &SeenAnchors](const FVector& Anchor)
+	{
+		if (!SeenAnchors.Contains(Anchor))
 		{
-			if (!Actor || !IsValid(Actor) || Actor->HasAnyFlags(RF_Transient) || Actor->IsTemporarilyHiddenInEditor())
+			SeenAnchors.Add(Anchor);
+			PersistentAnchors.Add(Anchor);
+		}
+	};
+
+	for (AActor* Actor : TargetWorld->PersistentLevel->Actors)
+	{
+		if (!Actor || !IsValid(Actor) || Actor->HasAnyFlags(RF_Transient) || Actor->IsTemporarilyHiddenInEditor())
+		{
+			continue;
+		}
+		if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Actor))
+		{
+			const FWallParameters& P = W->GetWallParameters();
+			AddAnchor(P.StartPoint);
+			AddAnchor(P.EndPoint);
+		}
+		else if (AWorldCreationStairActor* S = Cast<AWorldCreationStairActor>(Actor))
+		{
+			const FStairParameters& P = S->GetStairParameters();
+			AddAnchor(P.StartPoint);
+			AddAnchor(P.EndPoint);
+		}
+		else if (AWorldCreationRampActor* R = Cast<AWorldCreationRampActor>(Actor))
+		{
+			const FRampParameters& P = R->GetRampParameters();
+			AddAnchor(P.StartPoint);
+			AddAnchor(P.EndPoint);
+		}
+		else if (AWorldCreationFloorActor* F = Cast<AWorldCreationFloorActor>(Actor))
+		{
+			for (const FVector& V : F->GetVertices())
+			{
+				AddAnchor(V);
+			}
+		}
+		else if (AWorldCreationRailingActor* Rl = Cast<AWorldCreationRailingActor>(Actor))
+		{
+			const FRailingParameters& P = Rl->GetRailingParameters();
+			AddAnchor(P.StartPoint);
+			AddAnchor(P.EndPoint);
+		}
+	}
+	RebuildAnchorGrid();
+}
+
+void UWorldCreationSelectTool::RebuildAnchorGrid()
+{
+	AnchorGrid.Reset();
+	constexpr float CellSize = 200.0f;
+	for (int32 i = 0; i < PersistentAnchors.Num(); ++i)
+	{
+		const FVector& P = PersistentAnchors[i];
+		const FIntPoint Cell(FMath::FloorToInt(P.X / CellSize), FMath::FloorToInt(P.Y / CellSize));
+		AnchorGrid.FindOrAdd(Cell).Add(i);
+	}
+}
+
+bool UWorldCreationSelectTool::FindAnchorNear(const FVector& Pos, float Radius, FVector& OutAnchor) const
+{
+	if (PersistentAnchors.Num() == 0 || Radius <= 0.0f)
+	{
+		return false;
+	}
+	constexpr float CellSize = 200.0f;
+	const int32 CellRadius = FMath::Max(1, FMath::CeilToInt(Radius / CellSize));
+	const FIntPoint Center(FMath::FloorToInt(Pos.X / CellSize), FMath::FloorToInt(Pos.Y / CellSize));
+	const float RadiusSq = Radius * Radius;
+	int32 BestIdx = INDEX_NONE;
+	float BestDistSq = RadiusSq;
+	for (int32 Dy = -CellRadius; Dy <= CellRadius; ++Dy)
+	{
+		for (int32 Dx = -CellRadius; Dx <= CellRadius; ++Dx)
+		{
+			const TArray<int32>* Bucket = AnchorGrid.Find(FIntPoint(Center.X + Dx, Center.Y + Dy));
+			if (!Bucket)
 			{
 				continue;
 			}
-			if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Actor))
+			for (int32 Idx : *Bucket)
 			{
-				const FWallParameters& P = W->GetWallParameters();
-				PersistentAnchors.AddUnique(P.StartPoint);
-				PersistentAnchors.AddUnique(P.EndPoint);
-			}
-			else if (AWorldCreationStairActor* S = Cast<AWorldCreationStairActor>(Actor))
-			{
-				const FStairParameters& P = S->GetStairParameters();
-				PersistentAnchors.AddUnique(P.StartPoint);
-				PersistentAnchors.AddUnique(P.EndPoint);
-			}
-			else if (AWorldCreationRampActor* R = Cast<AWorldCreationRampActor>(Actor))
-			{
-				const FRampParameters& P = R->GetRampParameters();
-				PersistentAnchors.AddUnique(P.StartPoint);
-				PersistentAnchors.AddUnique(P.EndPoint);
-			}
-			else if (AWorldCreationFloorActor* F = Cast<AWorldCreationFloorActor>(Actor))
-			{
-				for (const FVector& V : F->GetVertices())
+				if (!PersistentAnchors.IsValidIndex(Idx))
 				{
-					PersistentAnchors.AddUnique(V);
+					continue;
 				}
-			}
-			else if (AWorldCreationRailingActor* Rl = Cast<AWorldCreationRailingActor>(Actor))
-			{
-				const FRailingParameters& P = Rl->GetRailingParameters();
-				PersistentAnchors.AddUnique(P.StartPoint);
-				PersistentAnchors.AddUnique(P.EndPoint);
+				const float DistSq = FVector::DistSquared(Pos, PersistentAnchors[Idx]);
+				if (DistSq < BestDistSq)
+				{
+					BestDistSq = DistSq;
+					BestIdx = Idx;
+				}
 			}
 		}
 	}
+	if (BestIdx != INDEX_NONE)
+	{
+		OutAnchor = PersistentAnchors[BestIdx];
+		return true;
+	}
+	return false;
 }
 
 void UWorldCreationSelectTool::UpdateSelectionState()
@@ -696,6 +828,7 @@ bool UWorldCreationSelectTool::TryBeginFloorVertexInteraction(const FVector& Hit
 				ActiveFloorVertexTransactionIndex = GEditor->BeginTransaction(LOCTEXT("MoveFloorVertex", "拖动楼板顶点"));
 				SelectedFloor->Modify();
 			}
+			BeginCollisionDefer(SelectedFloor);
 			Properties->StatusText = FString::Printf(TEXT("正在拖动楼板顶点 #%d（按 Backspace 可删除该顶点）"), i);
 			return true;
 		}
@@ -714,6 +847,7 @@ bool UWorldCreationSelectTool::TryBeginFloorVertexInteraction(const FVector& Hit
 				ActiveFloorVertexTransactionIndex = GEditor->BeginTransaction(LOCTEXT("InsertFloorVertex", "插入楼板顶点"));
 			}
 			SelectedFloor->Modify();
+			BeginCollisionDefer(SelectedFloor);
 			TArray<FVector> NewVerts = Verts;
 			const int32 InsertIdx = i + 1;
 			NewVerts.Insert(Mid, InsertIdx);
@@ -755,10 +889,9 @@ void UWorldCreationSelectTool::OnClickPress(const FInputDeviceRay& PressPos)
 	if (!bShiftDown && Properties->bShowAnchors)
 	{
 		RefreshAnchors();
-		for (const FVector& AP : PersistentAnchors)
+		FVector AP;
+		if (FindAnchorNear(HitPos, static_cast<float>(Properties->CloseThreshold), AP))
 		{
-			if (FVector::Dist(HitPos, AP) < Properties->CloseThreshold)
-			{
 				bIsDraggingAnchor = true;
 				DraggedAnchorOriginalPos = AP;
 				DraggedAnchorCurrentPos = AP;
@@ -825,8 +958,11 @@ void UWorldCreationSelectTool::OnClickPress(const FInputDeviceRay& PressPos)
 						}
 					}
 				}
+				for (const TWeakObjectPtr<AActor>& ActorPtr : DraggedAffectedActors)
+				{
+					BeginCollisionDefer(ActorPtr.Get());
+				}
 				return;
-			}
 		}
 	}
 
@@ -868,6 +1004,7 @@ void UWorldCreationSelectTool::OnClickPress(const FInputDeviceRay& PressPos)
 						ActiveOpeningTransactionIndex = GEditor->BeginTransaction(LOCTEXT("MoveOpeningTransaction", "移动墙体门洞"));
 						HitWall->Modify();
 					}
+					BeginCollisionDefer(HitWall);
 					return;
 				}
 			}
@@ -986,9 +1123,7 @@ void UWorldCreationSelectTool::OnClickDrag(const FInputDeviceRay& DragPos)
 
 		if (SelectedFloor->GetVertices().IsValidIndex(SelectedFloorVertexIndex))
 		{
-			SelectedFloor->Modify();
 			SelectedFloor->UpdateVertex(SelectedFloorVertexIndex, NewPos);
-			RefreshAnchors();
 		}
 		return;
 	}
@@ -1059,7 +1194,6 @@ void UWorldCreationSelectTool::OnClickDrag(const FInputDeviceRay& DragPos)
 					Wall->Modify();
 					Wall->SetWallParameters(P);
 					if (Wall == SelectedWall) Properties->WallLength = FVector::Dist2D(P.StartPoint, P.EndPoint);
-					AWorldCreationWallActor::UpdateWallAndNeighbors(Wall, TargetWorld);
 				}
 			}
 			else if (AWorldCreationStairActor* Stair = Cast<AWorldCreationStairActor>(Actor))
@@ -1123,7 +1257,6 @@ void UWorldCreationSelectTool::OnClickDrag(const FInputDeviceRay& DragPos)
 		{
 			TransformProxy->SetTransform(SelectedActor->GetActorTransform());
 		}
-		RefreshAnchors();
 		HighlightedAnchor = HitPos;
 		bHasHighlightedAnchor = true;
 		Properties->StatusText = TEXT("正在拖动锚点...");
@@ -1160,6 +1293,7 @@ void UWorldCreationSelectTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
 			GEditor->EndTransaction();
 			ActiveFloorVertexTransactionIndex = INDEX_NONE;
 		}
+		FlushDeferredCollision(true);
 		RefreshAnchors();
 		return;
 	}
@@ -1172,6 +1306,7 @@ void UWorldCreationSelectTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
 			GEditor->EndTransaction();
 			ActiveOpeningTransactionIndex = INDEX_NONE;
 		}
+		FlushDeferredCollision(true);
 	}
 
 	if (bIsDraggingAnchor)
@@ -1180,15 +1315,44 @@ void UWorldCreationSelectTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
 		bHasHighlightedAnchor = false;
 
 		const bool bMoved = !DraggedAnchorOriginalPos.Equals(DraggedAnchorCurrentPos, 0.01f);
-		if (bMoved)
+		TArray<AWorldCreationWallActor*> AffectedWalls;
+		TArray<AActor*> AffectedOthers;
+		for (const TWeakObjectPtr<AActor>& ActorPtr : DraggedAffectedActors)
 		{
-			for (const TWeakObjectPtr<AActor>& ActorPtr : DraggedAffectedActors)
+			AActor* Actor = ActorPtr.Get();
+			if (!Actor || !IsValid(Actor)) continue;
+			if (AWorldCreationWallActor* WallActor = Cast<AWorldCreationWallActor>(Actor))
 			{
-				if (AWorldCreationWallActor* WallActor = Cast<AWorldCreationWallActor>(ActorPtr.Get()))
+				AffectedWalls.Add(WallActor);
+			}
+			else
+			{
+				AffectedOthers.Add(Actor);
+			}
+		}
+
+		// 结束碰撞延后状态，释放时统一完整重建受影响构件并刷新墙体斜切
+		FlushDeferredCollision(false);
+		if (AffectedWalls.Num() > 0)
+		{
+			if (TargetWorld)
+			{
+				AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(AffectedWalls, TargetWorld);
+			}
+			else
+			{
+				for (AWorldCreationWallActor* WallActor : AffectedWalls)
 				{
-					AWorldCreationWallActor::UpdateWallAndNeighbors(WallActor, TargetWorld);
+					WallActor->RebuildMesh();
 				}
 			}
+		}
+		for (AActor* Actor : AffectedOthers)
+		{
+			UWorldCreationEditorMode::RebuildBuildActorMesh(Actor);
+		}
+		if (bMoved)
+		{
 			Properties->StatusText = TEXT("锚点已移动（可按 Ctrl+Z 撤回）");
 		}
 
@@ -1199,6 +1363,7 @@ void UWorldCreationSelectTool::OnClickRelease(const FInputDeviceRay& ReleasePos)
 			ActiveAnchorTransactionIndex = INDEX_NONE;
 		}
 		DraggedAffectedActors.Empty();
+		RefreshAnchors();
 	}
 }
 
@@ -1370,9 +1535,9 @@ bool UWorldCreationSelectTool::DuplicateSelected(const FVector& Offset)
 		}
 	}
 
-	for (AWorldCreationWallActor* W : ClonedWalls)
+	if (ClonedWalls.Num() > 0)
 	{
-		AWorldCreationWallActor::UpdateWallAndNeighbors(W, TargetWorld);
+		AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(ClonedWalls, TargetWorld);
 	}
 
 	if (NewSelection.Num() > 0)
@@ -1441,9 +1606,9 @@ int32 UWorldCreationSelectTool::ArrayDuplicateSelected()
 		}
 	}
 
-	for (AWorldCreationWallActor* W : ClonedWalls)
+	if (ClonedWalls.Num() > 0)
 	{
-		AWorldCreationWallActor::UpdateWallAndNeighbors(W, TargetWorld);
+		AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(ClonedWalls, TargetWorld);
 	}
 
 	if (AllCreated.Num() > 0)
@@ -2444,15 +2609,172 @@ void UWorldCreationSelectTool::DrawAnchorCross(FPrimitiveDrawInterface* PDI, con
 	PDI->DrawPoint(Pos, Col, 6.0f, SDPG_Foreground);
 }
 
+FInputRayHit UWorldCreationSelectTool::ShouldRespondToMouseWheel(const FInputDeviceRay& CurrentPos)
+{
+	if (!Properties || (!Properties->bHasWallSelected && !SelectedStair) || !FSlateApplication::IsInitialized())
+	{
+		return FInputRayHit();
+	}
+	const FModifierKeysState Modifiers = FSlateApplication::Get().GetModifierKeys();
+	if (Modifiers.IsControlDown() || Modifiers.IsShiftDown())
+	{
+		return FInputRayHit(TNumericLimits<float>::Max());
+	}
+	return FInputRayHit();
+}
+
+void UWorldCreationSelectTool::OnMouseWheelScrollUp(const FInputDeviceRay& CurrentPos)
+{
+	HandleWheelAdjust(1);
+}
+
+void UWorldCreationSelectTool::OnMouseWheelScrollDown(const FInputDeviceRay& CurrentPos)
+{
+	HandleWheelAdjust(-1);
+}
+
+void UWorldCreationSelectTool::HandleWheelAdjust(int32 Direction)
+{
+	if (!FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	const FModifierKeysState Modifiers = FSlateApplication::Get().GetModifierKeys();
+	if (Modifiers.IsControlDown())
+	{
+		AdjustWidth(Direction);
+	}
+	else if (Modifiers.IsShiftDown())
+	{
+		AdjustHeight(Direction);
+	}
+}
+
+void UWorldCreationSelectTool::AdjustWidth(int32 Direction)
+{
+	ApplyStepAdjust(Direction, true);
+}
+
+void UWorldCreationSelectTool::AdjustHeight(int32 Direction)
+{
+	ApplyStepAdjust(Direction, false);
+}
+
+void UWorldCreationSelectTool::ApplyStepAdjust(int32 Direction, bool bWidth)
+{
+	if (!Properties || SelectedActors.Num() == 0)
+	{
+		return;
+	}
+
+	constexpr int32 Step = 10;
+	bool bChanged = false;
+
+	FScopedTransaction Transaction(bWidth
+		? LOCTEXT("StepAdjustWidthTx", "步进调整宽度")
+		: LOCTEXT("StepAdjustHeightTx", "步进调整高度"));
+
+	TArray<AWorldCreationWallActor*> AdjustedWalls;
+	TArray<AActor*> AdjustedOthers;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		for (const TObjectPtr<AActor>& Ptr : SelectedActors)
+		{
+			if (AWorldCreationWallActor* Wall = Cast<AWorldCreationWallActor>(Ptr.Get()))
+			{
+				Wall->Modify();
+				FWallParameters P = Wall->GetWallParameters();
+				if (bWidth)
+				{
+					const float NewValue = static_cast<float>(FMath::Clamp(FMath::RoundToInt(P.Thickness) + Direction * Step, 1, 500));
+					if (FMath::IsNearlyEqual(NewValue, P.Thickness)) continue;
+					P.Thickness = NewValue;
+				}
+				else
+				{
+					const float NewValue = static_cast<float>(FMath::Clamp(FMath::RoundToInt(P.Height) + Direction * Step, 10, 1000));
+					if (FMath::IsNearlyEqual(NewValue, P.Height)) continue;
+					P.Height = NewValue;
+				}
+				Wall->SetWallParameters(P);
+				AdjustedWalls.Add(Wall);
+				bChanged = true;
+			}
+			else if (AWorldCreationStairActor* Stair = Cast<AWorldCreationStairActor>(Ptr.Get()))
+			{
+				Stair->Modify();
+				FStairParameters P = Stair->GetStairParameters();
+				if (bWidth)
+				{
+					const float NewValue = static_cast<float>(FMath::Clamp(FMath::RoundToInt(P.Width) + Direction * Step, 10, 1000));
+					if (FMath::IsNearlyEqual(NewValue, P.Width)) continue;
+					P.Width = NewValue;
+				}
+				else
+				{
+					const float NewValue = static_cast<float>(FMath::Clamp(FMath::RoundToInt(P.TotalHeight) + Direction * Step, 10, 500));
+					if (FMath::IsNearlyEqual(NewValue, P.TotalHeight)) continue;
+					P.TotalHeight = NewValue;
+				}
+				Stair->SetStairParameters(P);
+				AdjustedOthers.Add(Stair);
+				bChanged = true;
+			}
+		}
+	}
+
+	if (!bChanged)
+	{
+		Transaction.Cancel();
+		return;
+	}
+
+	if (AdjustedWalls.Num() > 0)
+	{
+		if (TargetWorld)
+		{
+			AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(AdjustedWalls, TargetWorld);
+		}
+		else
+		{
+			for (AWorldCreationWallActor* Wall : AdjustedWalls)
+			{
+				UWorldCreationEditorMode::RebuildBuildActorMesh(Wall);
+			}
+		}
+	}
+	for (AActor* Actor : AdjustedOthers)
+	{
+		UWorldCreationEditorMode::RebuildBuildActorMesh(Actor);
+	}
+
+	SyncParamsFromSelectedActor();
+	if (SelectedWall)
+	{
+		Properties->WallLength = SelectedWall->GetWallArcLength();
+	}
+	Properties->StatusText = bWidth
+		? FString::Printf(TEXT("已按 %d cm 步进调整宽度"), Step)
+		: FString::Printf(TEXT("已按 %d cm 步进调整高度"), Step);
+	NotifyOfPropertyChangeByTool(Properties);
+}
+
 void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FProperty* Property)
 {
 	if (PropertySet != Properties) return;
 
-	// 锚点刷新
-	if (Properties->bShowAnchors) RefreshAnchors();
-	else PersistentAnchors.Empty();
-
 	const FName PropName = Property ? Property->GetFName() : NAME_None;
+
+	// 仅在锚点显示开关变化时刷新/清空锚点，避免每次属性修改都触发全场景扫描
+	if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bShowAnchors))
+	{
+		if (Properties->bShowAnchors) RefreshAnchors();
+		else
+		{
+			PersistentAnchors.Empty();
+			AnchorGrid.Reset();
+		}
+	}
 
 	// 门洞模式切换
 	if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bDoorMode))
@@ -2547,28 +2869,46 @@ void UWorldCreationSelectTool::OnPropertyModified(UObject* PropertySet, FPropert
 		PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallPeakHeight))
 	{
 		FScopedTransaction Transaction(LOCTEXT("BatchModifyWallTransaction", "批量修改墙体参数"));
-		for (const TObjectPtr<AActor>& Ptr : SelectedActors)
+		TArray<AWorldCreationWallActor*> ModifiedWalls;
 		{
-			if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Ptr.Get()))
+			const FWorldCreationRebuildSuppressor SuppressRebuild;
+			for (const TObjectPtr<AActor>& Ptr : SelectedActors)
 			{
-				W->Modify();
-				FWallParameters P = W->GetWallParameters();
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallHeight)) P.Height = static_cast<float>(Properties->WallHeight);
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallThickness)) P.Thickness = static_cast<float>(Properties->WallThickness);
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallMaterial)) P.WallMaterial = Properties->WallMaterial;
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallOuterMaterial)) P.OuterMaterial = Properties->WallOuterMaterial;
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallInnerMaterial)) P.InnerMaterial = Properties->WallInnerMaterial;
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallFrameMaterial)) P.FrameMaterial = Properties->WallFrameMaterial;
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallLeafMaterial)) P.LeafMaterial = Properties->WallLeafMaterial;
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bWallIsCurved)) P.bIsCurved = Properties->bWallIsCurved;
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallCurveArcOffset)) P.CurveArcOffset = static_cast<float>(Properties->WallCurveArcOffset);
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallArcSegments)) P.ArcSegments = Properties->WallArcSegments;
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallTopProfile)) P.TopProfile = Properties->WallTopProfile;
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallEndHeight)) P.EndHeight = static_cast<float>(Properties->WallEndHeight);
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallPeakOffsetRatio)) P.PeakOffsetRatio = Properties->WallPeakOffsetRatio;
-				if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallPeakHeight)) P.PeakHeight = static_cast<float>(Properties->WallPeakHeight);
-				W->SetWallParameters(P);
-				if (TargetWorld) AWorldCreationWallActor::UpdateWallAndNeighbors(W, TargetWorld);
+				if (AWorldCreationWallActor* W = Cast<AWorldCreationWallActor>(Ptr.Get()))
+				{
+					W->Modify();
+					FWallParameters P = W->GetWallParameters();
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallHeight)) P.Height = static_cast<float>(Properties->WallHeight);
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallThickness)) P.Thickness = static_cast<float>(Properties->WallThickness);
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallMaterial)) P.WallMaterial = Properties->WallMaterial;
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallOuterMaterial)) P.OuterMaterial = Properties->WallOuterMaterial;
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallInnerMaterial)) P.InnerMaterial = Properties->WallInnerMaterial;
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallFrameMaterial)) P.FrameMaterial = Properties->WallFrameMaterial;
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallLeafMaterial)) P.LeafMaterial = Properties->WallLeafMaterial;
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, bWallIsCurved)) P.bIsCurved = Properties->bWallIsCurved;
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallCurveArcOffset)) P.CurveArcOffset = static_cast<float>(Properties->WallCurveArcOffset);
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallArcSegments)) P.ArcSegments = Properties->WallArcSegments;
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallTopProfile)) P.TopProfile = Properties->WallTopProfile;
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallEndHeight)) P.EndHeight = static_cast<float>(Properties->WallEndHeight);
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallPeakOffsetRatio)) P.PeakOffsetRatio = Properties->WallPeakOffsetRatio;
+					if (PropName == GET_MEMBER_NAME_CHECKED(UWorldCreationSelectToolProperties, WallPeakHeight)) P.PeakHeight = static_cast<float>(Properties->WallPeakHeight);
+					W->SetWallParameters(P);
+					ModifiedWalls.Add(W);
+				}
+			}
+		}
+		if (ModifiedWalls.Num() > 0)
+		{
+			if (TargetWorld)
+			{
+				AWorldCreationWallActor::UpdateWallsAndNeighborsBatch(ModifiedWalls, TargetWorld);
+			}
+			else
+			{
+				for (AWorldCreationWallActor* W : ModifiedWalls)
+				{
+					UWorldCreationEditorMode::RebuildBuildActorMesh(W);
+				}
 			}
 		}
 		if (SelectedWall)

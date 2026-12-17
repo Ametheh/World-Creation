@@ -93,6 +93,9 @@ public:
 	/** 读取建筑 Actor 的楼层索引 */
 	static int32 GetActorFloorLevel(const AActor* Actor, bool& bOutIsBuildActor);
 
+	/** 重新构建任意 WorldCreation 建筑构件的程序化网格（批量/抑制重建后的统一入口） */
+	static void RebuildBuildActorMesh(AActor* Actor);
+
 	/** 快捷键统一分发接口 */
 	void HandleConfirmAction();
 	void HandleCancelAction();

@@ -2,6 +2,7 @@
 
 #include "WorldCreationRailingTool.h"
 #include "WorldCreationEditorMode.h"
+#include "WorldCreationMeshBuilder.h"
 #include "WorldCreationWallActor.h"
 #include "WorldCreationFloorActor.h"
 #include "WorldCreationStairActor.h"
@@ -328,36 +329,45 @@ void UWorldCreationRailingTool::SpawnRailingSegment(const FVector& P0, const FVe
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-	AWorldCreationRailingActor* NewRailing = TargetWorld->SpawnActor<AWorldCreationRailingActor>(
-		AWorldCreationRailingActor::StaticClass(),
-		FVector::ZeroVector,
-		FRotator::ZeroRotator,
-		SpawnParams);
+	AWorldCreationRailingActor* NewRailing = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		NewRailing = TargetWorld->SpawnActor<AWorldCreationRailingActor>(
+			AWorldCreationRailingActor::StaticClass(),
+			FVector::ZeroVector,
+			FRotator::ZeroRotator,
+			SpawnParams);
+
+		if (NewRailing)
+		{
+			NewRailing->Modify();
+
+			FRailingParameters Params;
+			Params.StartPoint = P0;
+			Params.EndPoint = P1;
+			Params.StartZOffset = 0.0f;
+			Params.EndZOffset = 0.0f;
+			Params.RailingHeight = static_cast<float>(Properties->RailingHeight);
+			Params.HandrailWidth = static_cast<float>(Properties->HandrailWidth);
+			Params.HandrailThickness = FMath::Max(4.0f, static_cast<float>(Properties->HandrailWidth) * 0.75f);
+			Params.PostSpacing = static_cast<float>(Properties->PostSpacing);
+			Params.PostSize = static_cast<float>(Properties->PostSize);
+			Params.bIncludeMiddleRail = Properties->bIncludeMiddleRail;
+			Params.bIncludeBottomRail = Properties->bIncludeBottomRail;
+			Params.RailingMaterial = Properties->RailingMaterial;
+			Params.FloorLevel = ParentMode ? ParentMode->ActiveFloorLevel : 0;
+
+			NewRailing->SetRailingParameters(Params);
+			if (ParentMode) ParentMode->AssignWorldCreationFolder(NewRailing);
+
+			Properties->RailingCount++;
+			NewRailing->SetActorLabel(FString::Printf(TEXT("Railing_%d"), Properties->RailingCount));
+		}
+	}
 
 	if (NewRailing)
 	{
-		NewRailing->Modify();
-
-		FRailingParameters Params;
-		Params.StartPoint = P0;
-		Params.EndPoint = P1;
-		Params.StartZOffset = 0.0f;
-		Params.EndZOffset = 0.0f;
-		Params.RailingHeight = static_cast<float>(Properties->RailingHeight);
-		Params.HandrailWidth = static_cast<float>(Properties->HandrailWidth);
-		Params.HandrailThickness = FMath::Max(4.0f, static_cast<float>(Properties->HandrailWidth) * 0.75f);
-		Params.PostSpacing = static_cast<float>(Properties->PostSpacing);
-		Params.PostSize = static_cast<float>(Properties->PostSize);
-		Params.bIncludeMiddleRail = Properties->bIncludeMiddleRail;
-		Params.bIncludeBottomRail = Properties->bIncludeBottomRail;
-		Params.RailingMaterial = Properties->RailingMaterial;
-		Params.FloorLevel = ParentMode ? ParentMode->ActiveFloorLevel : 0;
-
-		NewRailing->SetRailingParameters(Params);
-		if (ParentMode) ParentMode->AssignWorldCreationFolder(NewRailing);
-
-		Properties->RailingCount++;
-		NewRailing->SetActorLabel(FString::Printf(TEXT("Railing_%d"), Properties->RailingCount));
+		UWorldCreationEditorMode::RebuildBuildActorMesh(NewRailing);
 		SpawnedRailings.Add(NewRailing);
 
 		Properties->StatusText = FString::Printf(TEXT("已生成 %s（长 %.0f cm）"), *NewRailing->GetActorLabel(), FVector::Dist2D(P0, P1));

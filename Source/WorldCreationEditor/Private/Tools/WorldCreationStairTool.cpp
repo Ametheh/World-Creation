@@ -2,12 +2,15 @@
 
 #include "WorldCreationStairTool.h"
 #include "WorldCreationEditorMode.h"
+#include "WorldCreationMeshBuilder.h"
 #include "WorldCreationWallActor.h"
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
 #include "InteractiveToolManager.h"
 #include "BaseBehaviors/ClickDragBehavior.h"
 #include "BaseBehaviors/MouseHoverBehavior.h"
+#include "BaseBehaviors/MouseWheelBehavior.h"
+#include "Framework/Application/SlateApplication.h"
 #include "CollisionQueryParams.h"
 #include "Engine/World.h"
 #include "Engine/HitResult.h"
@@ -100,6 +103,15 @@ void UWorldCreationStairTool::Setup()
 	UClickDragInputBehavior* ClickDragBehavior = NewObject<UClickDragInputBehavior>();
 	ClickDragBehavior->Initialize(this);
 	AddInputBehavior(ClickDragBehavior);
+
+	// 修饰键 + 滚轮：Ctrl 调整楼梯宽度，Shift 调整楼梯高度（固定步长 10 cm）
+	UMouseWheelInputBehavior* WheelBehavior = NewObject<UMouseWheelInputBehavior>();
+	WheelBehavior->Initialize(this);
+	WheelBehavior->ModifierCheckFunc = [](const FInputDeviceState& InputState)
+	{
+		return InputState.bCtrlKeyDown || InputState.bShiftKeyDown;
+	};
+	AddInputBehavior(WheelBehavior);
 
 	// 悬停行为 - 用于锚点高亮
 	ULocalMouseHoverBehavior* HoverBehavior = NewObject<ULocalMouseHoverBehavior>();
@@ -205,9 +217,90 @@ void UWorldCreationStairTool::Setup()
 
 void UWorldCreationStairTool::Shutdown(EToolShutdownType ShutdownType)
 {
+	if (ParentMode)
+	{
+		ParentMode->SaveSettingsToConfig();
+	}
 	bIsDrawing = false;
 	bDragActive = false;
 	UInteractiveTool::Shutdown(ShutdownType);
+}
+
+FInputRayHit UWorldCreationStairTool::ShouldRespondToMouseWheel(const FInputDeviceRay& CurrentPos)
+{
+	if (!Properties || !FSlateApplication::IsInitialized())
+	{
+		return FInputRayHit();
+	}
+	const FModifierKeysState Modifiers = FSlateApplication::Get().GetModifierKeys();
+	if (Modifiers.IsControlDown() || Modifiers.IsShiftDown())
+	{
+		return FInputRayHit(TNumericLimits<float>::Max());
+	}
+	return FInputRayHit();
+}
+
+void UWorldCreationStairTool::OnMouseWheelScrollUp(const FInputDeviceRay& CurrentPos)
+{
+	HandleWheelAdjust(1);
+}
+
+void UWorldCreationStairTool::OnMouseWheelScrollDown(const FInputDeviceRay& CurrentPos)
+{
+	HandleWheelAdjust(-1);
+}
+
+void UWorldCreationStairTool::HandleWheelAdjust(int32 Direction)
+{
+	if (!FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	const FModifierKeysState Modifiers = FSlateApplication::Get().GetModifierKeys();
+	if (Modifiers.IsControlDown())
+	{
+		AdjustWidth(Direction);
+	}
+	else if (Modifiers.IsShiftDown())
+	{
+		AdjustHeight(Direction);
+	}
+}
+
+void UWorldCreationStairTool::AdjustWidth(int32 Direction)
+{
+	if (!Properties) return;
+	constexpr int32 Step = 10;
+	const int32 NewValue = FMath::Clamp(Properties->StairWidth + Direction * Step, 10, 1000);
+	if (NewValue == Properties->StairWidth)
+	{
+		return;
+	}
+	Properties->StairWidth = NewValue;
+	if (ParentMode)
+	{
+		ParentMode->SavedStairWidth = NewValue;
+	}
+	Properties->StatusText = FString::Printf(TEXT("楼梯宽度: %d cm  |  楼梯高度: %d cm"), Properties->StairWidth, Properties->StairHeight);
+	NotifyOfPropertyChangeByTool(Properties);
+}
+
+void UWorldCreationStairTool::AdjustHeight(int32 Direction)
+{
+	if (!Properties) return;
+	constexpr int32 Step = 10;
+	const int32 NewValue = FMath::Clamp(Properties->StairHeight + Direction * Step, 10, 500);
+	if (NewValue == Properties->StairHeight)
+	{
+		return;
+	}
+	Properties->StairHeight = NewValue;
+	if (ParentMode)
+	{
+		ParentMode->SavedStairHeight = NewValue;
+	}
+	Properties->StatusText = FString::Printf(TEXT("楼梯宽度: %d cm  |  楼梯高度: %d cm"), Properties->StairWidth, Properties->StairHeight);
+	NotifyOfPropertyChangeByTool(Properties);
 }
 
 FInputRayHit UWorldCreationStairTool::CanBeginClickDragSequence(const FInputDeviceRay& PressPos)
@@ -389,13 +482,21 @@ void UWorldCreationStairTool::SpawnStairActor()
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SpawnParams.ObjectFlags = RF_Transactional;
 
-	AWorldCreationStairActor* NewStair = TargetWorld->SpawnActor<AWorldCreationStairActor>(Center, FRotator::ZeroRotator, SpawnParams);
+	AWorldCreationStairActor* NewStair = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		NewStair = TargetWorld->SpawnActor<AWorldCreationStairActor>(Center, FRotator::ZeroRotator, SpawnParams);
+		if (NewStair)
+		{
+			NewStair->Modify();
+			NewStair->SetStairParameters(Params);
+			NewStair->SetActorLabel(FString::Printf(TEXT("Stair_%d"), SpawnedStairs.Num()));
+			if (ParentMode) ParentMode->AssignWorldCreationFolder(NewStair);
+		}
+	}
 	if (NewStair)
 	{
-		NewStair->Modify();
-		NewStair->SetStairParameters(Params);
-		NewStair->SetActorLabel(FString::Printf(TEXT("Stair_%d"), SpawnedStairs.Num()));
-		if (ParentMode) ParentMode->AssignWorldCreationFolder(NewStair);
+		UWorldCreationEditorMode::RebuildBuildActorMesh(NewStair);
 		SpawnedStairs.Add(NewStair);
 		Properties->StairCount = SpawnedStairs.Num();
 

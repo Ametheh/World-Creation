@@ -1,6 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "WorldCreationMeshBuilder.h"
+#include "PhysicsEngine/BodySetup.h"
+
+namespace
+{
+	int32 GWorldCreationRebuildSuppressDepth = 0;
+	bool GWorldCreationCollisionDeferred = false;
+}
 
 void FWorldCreationMeshBuilder::Reset()
 {
@@ -200,8 +207,29 @@ void FWorldCreationMeshBuilder::AddQuadAutoUV(
 
 void FWorldCreationMeshBuilder::ApplyToComponent(UProceduralMeshComponent* Component, bool bCreateCollision, int32 SectionIndex, bool bClearExistingSections) const
 {
-	if (!Component)
+	if (!Component || SectionIndex < 0)
 	{
+		return;
+	}
+
+	// CreateMeshSection resets the target section buffer internally, so overwriting an existing
+	// section in place avoids the extra ClearMeshSection()/ClearAllMeshSections() collision update.
+	if (bClearExistingSections && SectionIndex == 0)
+	{
+		if (IsEmpty())
+		{
+			Component->ClearAllMeshSections();
+			return;
+		}
+		const int32 OldSectionCount = Component->GetNumSections();
+		Component->CreateMeshSection(SectionIndex, Vertices, Triangles, Normals, UVs, Colors, Tangents, bCreateCollision);
+		for (int32 Extra = OldSectionCount - 1; Extra > SectionIndex; --Extra)
+		{
+			if (Extra < Component->GetNumSections())
+			{
+				Component->ClearMeshSection(Extra);
+			}
+		}
 		return;
 	}
 
@@ -209,13 +237,84 @@ void FWorldCreationMeshBuilder::ApplyToComponent(UProceduralMeshComponent* Compo
 	{
 		Component->ClearAllMeshSections();
 	}
-	else
-	{
-		Component->ClearMeshSection(SectionIndex);
-	}
-
 	if (!IsEmpty())
 	{
 		Component->CreateMeshSection(SectionIndex, Vertices, Triangles, Normals, UVs, Colors, Tangents, bCreateCollision);
 	}
+	else if (SectionIndex < Component->GetNumSections())
+	{
+		Component->ClearMeshSection(SectionIndex);
+	}
+}
+
+void FWorldCreationMeshBuilder::ApplyConvexCollision(UProceduralMeshComponent* Component, const TArray<TArray<FVector>>& ConvexHulls, bool bEnableCollision)
+{
+	if (!Component)
+	{
+		return;
+	}
+
+	if (!bEnableCollision)
+	{
+		if (Component->ProcMeshBodySetup && Component->ProcMeshBodySetup->AggGeom.ConvexElems.Num() > 0)
+		{
+			Component->ClearCollisionConvexMeshes();
+		}
+		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		return;
+	}
+
+	Component->bUseComplexAsSimpleCollision = false;
+	Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Component->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
+
+	if (GWorldCreationCollisionDeferred)
+	{
+		// Interactive drag: drop the old hulls once so per-section uploads stay cheap;
+		// the drag-end full rebuild restores collision via SetCollisionConvexMeshes below.
+		if (Component->ProcMeshBodySetup && Component->ProcMeshBodySetup->AggGeom.ConvexElems.Num() > 0)
+		{
+			Component->ClearCollisionConvexMeshes();
+		}
+		return;
+	}
+
+	TArray<TArray<FVector>> ValidHulls;
+	ValidHulls.Reserve(ConvexHulls.Num());
+	for (const TArray<FVector>& Hull : ConvexHulls)
+	{
+		if (Hull.Num() >= 4)
+		{
+			ValidHulls.Add(Hull);
+		}
+	}
+	Component->SetCollisionConvexMeshes(ValidHulls);
+}
+
+void FWorldCreationMeshBuilder::SetCollisionDeferred(bool bDefer)
+{
+	GWorldCreationCollisionDeferred = bDefer;
+}
+
+bool FWorldCreationMeshBuilder::IsCollisionDeferred()
+{
+	return GWorldCreationCollisionDeferred;
+}
+
+void FWorldCreationMeshBuilder::BeginSuppressRebuild()
+{
+	++GWorldCreationRebuildSuppressDepth;
+}
+
+void FWorldCreationMeshBuilder::EndSuppressRebuild()
+{
+	if (GWorldCreationRebuildSuppressDepth > 0)
+	{
+		--GWorldCreationRebuildSuppressDepth;
+	}
+}
+
+bool FWorldCreationMeshBuilder::IsRebuildSuppressed()
+{
+	return GWorldCreationRebuildSuppressDepth > 0;
 }

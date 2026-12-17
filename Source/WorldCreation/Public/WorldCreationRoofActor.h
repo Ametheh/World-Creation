@@ -104,6 +104,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Roof")
 	void SetBaseVertices(const TArray<FVector>& InVertices);
 
+	/** 批量设置屋顶参数与基准顶点并只重建一次网格 */
+	void SetRoofGeometry(const FRoofParameters& InParams, const TArray<FVector>& InVertices);
+
 	UFUNCTION(BlueprintCallable, Category = "Roof")
 	const TArray<FVector>& GetBaseVertices() const { return BaseVertices; }
 

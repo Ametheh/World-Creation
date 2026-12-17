@@ -64,5 +64,26 @@ public:
 	/** Upload built geometry into a section of a ProceduralMeshComponent. */
 	void ApplyToComponent(UProceduralMeshComponent* Component, bool bCreateCollision = true, int32 SectionIndex = 0, bool bClearExistingSections = true) const;
 
+	/** Replace all simple convex collision in one physics update (single UpdateCollision). */
+	static void ApplyConvexCollision(UProceduralMeshComponent* Component, const TArray<TArray<FVector>>& ConvexHulls, bool bEnableCollision);
+
+	/** While deferred (interactive drag), ApplyConvexCollision skips physics rebuilds instead of re-cooking hulls per frame. */
+	static void SetCollisionDeferred(bool bDefer);
+	static bool IsCollisionDeferred();
+
+	/** Suppress RebuildMesh() calls while bulk-creating/initializing actors; call RebuildMesh() once afterwards. */
+	static void BeginSuppressRebuild();
+	static void EndSuppressRebuild();
+	static bool IsRebuildSuppressed();
+
 	bool IsEmpty() const { return Vertices.Num() == 0 || Triangles.Num() == 0; }
+};
+
+/** RAII helper for FWorldCreationMeshBuilder::BeginSuppressRebuild()/EndSuppressRebuild(). */
+struct FWorldCreationRebuildSuppressor
+{
+	FWorldCreationRebuildSuppressor() { FWorldCreationMeshBuilder::BeginSuppressRebuild(); }
+	~FWorldCreationRebuildSuppressor() { FWorldCreationMeshBuilder::EndSuppressRebuild(); }
+	FWorldCreationRebuildSuppressor(const FWorldCreationRebuildSuppressor&) = delete;
+	FWorldCreationRebuildSuppressor& operator=(const FWorldCreationRebuildSuppressor&) = delete;
 };

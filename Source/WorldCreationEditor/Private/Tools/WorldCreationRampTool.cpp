@@ -2,6 +2,7 @@
 
 #include "WorldCreationRampTool.h"
 #include "WorldCreationEditorMode.h"
+#include "WorldCreationMeshBuilder.h"
 #include "WorldCreationWallActor.h"
 #include "WorldCreationStairActor.h"
 #include "WorldCreationRampActor.h"
@@ -320,13 +321,21 @@ void UWorldCreationRampTool::SpawnRampActor()
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SpawnParams.ObjectFlags = RF_Transactional;
 
-	AWorldCreationRampActor* NewRamp = TargetWorld->SpawnActor<AWorldCreationRampActor>(Center, FRotator::ZeroRotator, SpawnParams);
+	AWorldCreationRampActor* NewRamp = nullptr;
+	{
+		const FWorldCreationRebuildSuppressor SuppressRebuild;
+		NewRamp = TargetWorld->SpawnActor<AWorldCreationRampActor>(Center, FRotator::ZeroRotator, SpawnParams);
+		if (NewRamp)
+		{
+			NewRamp->Modify();
+			NewRamp->SetRampParameters(Params);
+			NewRamp->SetActorLabel(FString::Printf(TEXT("Ramp_%d"), SpawnedRamps.Num()));
+			if (ParentMode) ParentMode->AssignWorldCreationFolder(NewRamp);
+		}
+	}
 	if (NewRamp)
 	{
-		NewRamp->Modify();
-		NewRamp->SetRampParameters(Params);
-		NewRamp->SetActorLabel(FString::Printf(TEXT("Ramp_%d"), SpawnedRamps.Num()));
-		if (ParentMode) ParentMode->AssignWorldCreationFolder(NewRamp);
+		UWorldCreationEditorMode::RebuildBuildActorMesh(NewRamp);
 		SpawnedRamps.Add(NewRamp);
 		Properties->RampCount = SpawnedRamps.Num();
 

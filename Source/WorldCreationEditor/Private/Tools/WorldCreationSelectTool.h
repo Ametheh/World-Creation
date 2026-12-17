@@ -349,7 +349,7 @@ public:
  * 选择与编辑工具 — 支持多选批改、楼板顶点增删改、锚点拖拽、Gizmo 变换、门洞编辑与烘焙
  */
 UCLASS()
-class WORLDCREATIONEDITOR_API UWorldCreationSelectTool : public UInteractiveTool, public IClickDragBehaviorTarget
+class WORLDCREATIONEDITOR_API UWorldCreationSelectTool : public UInteractiveTool, public IClickDragBehaviorTarget, public IMouseWheelBehaviorTarget
 {
 	GENERATED_BODY()
 
@@ -368,6 +368,15 @@ public:
 	virtual void OnClickDrag(const FInputDeviceRay& DragPos) override;
 	virtual void OnClickRelease(const FInputDeviceRay& ReleasePos) override;
 	virtual void OnTerminateDragSequence() override;
+
+	// IMouseWheelBehaviorTarget
+	virtual FInputRayHit ShouldRespondToMouseWheel(const FInputDeviceRay& CurrentPos) override;
+	virtual void OnMouseWheelScrollUp(const FInputDeviceRay& CurrentPos) override;
+	virtual void OnMouseWheelScrollDown(const FInputDeviceRay& CurrentPos) override;
+
+	/** 按固定步长调整选中墙体/楼梯的宽度（墙厚 / 梯宽）或高度 */
+	void AdjustWidth(int32 Direction);
+	void AdjustHeight(int32 Direction);
 
 	// === 供 Slate 面板与快捷键调用的公共操作接口 ===
 	bool DeleteSelected();
@@ -421,6 +430,8 @@ protected:
 	void DeselectAll();
 	void UpdateSelectionState();
 	void RefreshAnchors();
+	void RebuildAnchorGrid();
+	bool FindAnchorNear(const FVector& Pos, float Radius, FVector& OutAnchor) const;
 	void DrawAnchorCross(FPrimitiveDrawInterface* PDI, const FVector& Pos, FColor Col) const;
 
 	void SyncParamsFromSelectedActor();
@@ -432,6 +443,12 @@ protected:
 	void OnEndGizmoTransformEdit(UTransformProxy* Proxy);
 	void OnPostUndoRedo();
 	void EndActiveDragTransactions(bool bCancel = false);
+	void HandleWheelAdjust(int32 Direction);
+	void ApplyStepAdjust(int32 Direction, bool bWidth);
+
+	/** 拖拽期间延后碰撞重建（记录受影响构件，释放时统一恢复碰撞） */
+	void BeginCollisionDefer(AActor* Actor);
+	void FlushDeferredCollision(bool bRebuildAffected);
 
 	/** 检查是否点击到选中楼板的顶点或边中点（用于插入/拖拽楼板顶点） */
 	bool TryBeginFloorVertexInteraction(const FVector& HitPos);
@@ -481,6 +498,7 @@ protected:
 
 	// 锚点
 	TArray<FVector> PersistentAnchors;
+	TMap<FIntPoint, TArray<int32>> AnchorGrid;
 	bool bHasHighlightedAnchor = false;
 	FVector HighlightedAnchor = FVector::ZeroVector;
 
@@ -525,4 +543,8 @@ protected:
 	int32 ActiveOpeningTransactionIndex = INDEX_NONE;
 	int32 ActiveGizmoTransactionIndex = INDEX_NONE;
 	FDelegateHandle PostUndoRedoHandle;
+
+	// 拖拽期间碰撞延后重建状态
+	bool bCollisionDeferred = false;
+	TArray<TWeakObjectPtr<AActor>> CollisionDeferredActors;
 };

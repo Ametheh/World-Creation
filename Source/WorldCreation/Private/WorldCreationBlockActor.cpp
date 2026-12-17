@@ -80,7 +80,7 @@ void AWorldCreationBlockActor::SyncParametersFromActorTransform()
 
 void AWorldCreationBlockActor::RebuildMesh()
 {
-	if (!BlockMesh)
+	if (!BlockMesh || FWorldCreationMeshBuilder::IsRebuildSuppressed())
 	{
 		return;
 	}
@@ -178,20 +178,14 @@ void AWorldCreationBlockActor::RebuildMesh()
 		ConvexHull = { B0, B1, B2, B3, T0, T1, T2, T3 };
 	}
 
-	Builder.ApplyToComponent(BlockMesh, bCreatePhysicsCollision, 0);
+	Builder.ApplyToComponent(BlockMesh, false, 0);
 
-	BlockMesh->ClearCollisionConvexMeshes();
+	TArray<TArray<FVector>> Hulls;
 	if (bCreatePhysicsCollision && ConvexHull.Num() >= 4)
 	{
-		BlockMesh->bUseComplexAsSimpleCollision = false;
-		BlockMesh->AddCollisionConvexMesh(ConvexHull);
-		BlockMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-		BlockMesh->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Block);
+		Hulls.Add(MoveTemp(ConvexHull));
 	}
-	else
-	{
-		BlockMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	}
+	FWorldCreationMeshBuilder::ApplyConvexCollision(BlockMesh, Hulls, bCreatePhysicsCollision);
 
 	UMaterialInterface* MatToUse = BlockParams.BlockMaterial.Get();
 	if (!MatToUse)

@@ -72,6 +72,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	void SetVertices(const TArray<FVector>& InVertices);
 
+	/** 批量设置楼板参数与顶点并只重建一次网格 */
+	void SetFloorGeometry(const FFloorParameters& InParams, const TArray<FVector>& InVertices);
+
 	/** 获取外边界顶点（世界坐标） */
 	UFUNCTION(BlueprintCallable, Category = "Floor")
 	const TArray<FVector>& GetVertices() const { return Vertices; }

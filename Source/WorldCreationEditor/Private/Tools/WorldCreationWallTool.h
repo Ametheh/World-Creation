@@ -4,6 +4,7 @@
 
 #include "InteractiveToolBuilder.h"
 #include "BaseTools/ClickDragTool.h"
+#include "BaseBehaviors/BehaviorTargetInterfaces.h"
 #include "WorldCreationWallActor.h"
 #include "WorldCreationWallTool.generated.h"
 
@@ -112,7 +113,7 @@ public:
  * 墙体绘制工具
  */
 UCLASS()
-class WORLDCREATIONEDITOR_API UWorldCreationWallTool : public UInteractiveTool, public IClickDragBehaviorTarget
+class WORLDCREATIONEDITOR_API UWorldCreationWallTool : public UInteractiveTool, public IClickDragBehaviorTarget, public IMouseWheelBehaviorTarget
 {
 	GENERATED_BODY()
 
@@ -132,12 +133,20 @@ public:
 	virtual void OnClickRelease(const FInputDeviceRay& ReleasePos) override;
 	virtual void OnTerminateDragSequence() override {}
 
+	// IMouseWheelBehaviorTarget
+	virtual FInputRayHit ShouldRespondToMouseWheel(const FInputDeviceRay& CurrentPos) override;
+	virtual void OnMouseWheelScrollUp(const FInputDeviceRay& CurrentPos) override;
+	virtual void OnMouseWheelScrollDown(const FInputDeviceRay& CurrentPos) override;
+
 	/** 供快捷键与 Slate 面板调用的操作接口 */
 	void FinishCurrentChain();
 	void CancelDrawing();
 	void UndoLastWallSegment();
 	void GenerateSlabsFromClosedWalls(bool bIsCeiling);
 	void SetDrawMode(EWallDrawMode NewMode);
+	/** 按固定步长调整墙体厚度 / 高度（Direction: +1 增大, -1 减小） */
+	void AdjustWidth(int32 Direction);
+	void AdjustHeight(int32 Direction);
 	EWallDrawMode GetDrawMode() const { return Properties ? Properties->DrawMode : EWallDrawMode::Polyline; }
 	bool IsCurrentlyDrawing() const { return bIsDrawing; }
 
@@ -155,6 +164,7 @@ protected:
 	FVector SnapToAnchor(const FVector& RawPos, bool& bOutSnapped) const;
 	void DrawAnchorCross(FPrimitiveDrawInterface* PDI, const FVector& Pos, FColor Col) const;
 	void RefreshAnchorsFromWorld();
+	void HandleWheelAdjust(int32 Direction);
 
 protected:
 	UPROPERTY()

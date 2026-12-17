@@ -269,8 +269,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Wall Corner")
 	void UpdateMiterAngles();
 
-	/** 静态方法：更新指定墙体及其同层相邻墙的斜切 */
+	/** 更新指定墙体及其同层相邻墙的斜切（单墙入口） */
 	static void UpdateWallAndNeighbors(AWorldCreationWallActor* TargetWall, UWorld* World);
+
+	/** 批量更新目标墙体及其邻墙斜切：只取一次全场景快照，邻墙未变化时不重建 */
+	static void UpdateWallsAndNeighborsBatch(const TArray<AWorldCreationWallActor*>& TargetWalls, UWorld* World);
 
 	/** 静态方法：当墙体被删除后，更新原本相邻的墙体斜切 */
 	static void UpdateNeighborsForRemovedWall(const FWallParameters& RemovedParams, UWorld* World, const AWorldCreationWallActor* IgnoreWall = nullptr);
@@ -285,6 +288,15 @@ public:
 #endif
 
 protected:
+	/** 收集场景内全部有效墙体（可按 IgnoreWall 排除） */
+	static void GatherAllWalls(UWorld* World, const AWorldCreationWallActor* IgnoreWall, TArray<AWorldCreationWallActor*>& OutWalls);
+
+	/** 基于全场景墙体快照计算本墙斜切角 */
+	void ComputeMiterAnglesAgainstSnapshot(const TArray<AWorldCreationWallActor*>& AllWalls, float& OutStart, float& OutEnd) const;
+
+	/** 基于快照刷新本墙斜切角，返回角度是否变化（变化时在编辑器下调用 Modify） */
+	bool RefreshMiterAnglesFromSnapshot(const TArray<AWorldCreationWallActor*>& AllWalls);
+
 	void UpdateActorTransformFromParams();
 	void RebuildStraightMesh();
 	void RebuildCurvedMesh();
